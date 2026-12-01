@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    在 Mac / Linux 上对云栈客户端做编译检查（正式编译仍然用 Visual Studio 打开 Yunway.Client.sln）。
+    目标框架、语言版本、引用与 Yunway.Client.csproj 一致；远程桌面控件的互操作类型由 MstscStubs.cs 代替，
+    因为真实的 Interop.MSTSCLib.dll / AxInterop.MSTSCLib.dll 只能在 Windows 上由 Visual Studio 从 mstscax.dll 生成。
+    .NET Framework 4.8 的引用程序集由 .NET SDK 自动从 NuGet 下载（Microsoft.NETFramework.ReferenceAssemblies）。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <LangVersion>7.3</LangVersion>
+    <RootNamespace>Yunway.Client</RootNamespace>
+    <AssemblyName>Yunway</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <WarningLevel>4</WarningLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ClientSrc>$(MSBuildThisFileDirectory)../../Yunway.Client</ClientSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(ClientSrc)/**/*.cs" Exclude="$(ClientSrc)/obj/**;$(ClientSrc)/bin/**" />
+    <Compile Include="MstscStubs.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,32 @@
+{{define "content"}}
+<h1>概览</h1>
+<div class="stats">
+  <a class="stat" href="/admin/users"><b>{{.Data.Users}}</b><span>用户</span></a>
+  <a class="stat" href="/admin/servers"><b>{{.Data.Servers}}</b><span>服务器</span></a>
+  <a class="stat" href="/admin/sessions"><b>{{.Data.Online}}</b><span>在线会话</span></a>
+</div>
+
+<h2>在线会话</h2>
+{{template "online" dict "Sessions" .Data.Sessions "CSRF" .CSRF "Back" "/admin/"}}
+
+{{if .Data.Pending}}
+<h2>进行中的自动改密</h2>
+<table>
+  <tr><th>服务器</th><th>Windows 账号</th><th>已尝试</th><th>最近错误</th></tr>
+  {{range .Data.Pending}}
+  <tr><td>{{if .Server}}<a href="/admin/servers/{{.Server.ID}}">{{.Server.Name}}</a>{{end}}</td>
+      <td>{{.Cred.Username}}</td><td>{{.Attempts}} 次</td><td>{{.Error}}</td></tr>
+  {{end}}
+</table>
+{{end}}
+
+<h2>安全检查</h2>
+<table>
+  {{range .Data.Checks}}
+  <tr><td class="nowrap"><span class="tag {{levelClass .Level}}">{{.Level}}</span></td><td class="nowrap">{{.Item}}</td><td>{{.Message}}</td></tr>
+  {{end}}
+</table>
+
+<h2>最近操作 <a class="small" href="/admin/audit">全部</a></h2>
+{{template "auditTable" .Data.Recent}}
+{{end}}

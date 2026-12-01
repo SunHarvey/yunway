@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    接口联调：把客户端的非界面代码（接口、同步、本机凭据、令牌编码）原样编进一个能在 Mac / Linux 上运行的程序，
+    连一个本机启动的 Gate 走完整流程。由 ../check.sh 调用。
+    目标框架跟随当前安装的 .NET SDK；客户端用的 DataContractJsonSerializer 在 .NET 上与 .NET Framework 行为一致。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- SYSLIB0014: ServicePointManager 已过时（客户端在 .NET Framework 上需要它）；CA1416: DPAPI 只在 Windows 上可用 -->
+    <NoWarn>SYSLIB0014;CA1416</NoWarn>
+    <ClientSrc>$(MSBuildThisFileDirectory)../../Yunway.Client</ClientSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(ClientSrc)/Models/ApiModels.cs" />
+    <Compile Include="$(ClientSrc)/Services/ApiClient.cs" />
+    <Compile Include="$(ClientSrc)/Services/AppSettings.cs" />
+    <Compile Include="$(ClientSrc)/Services/CredentialStore.cs" />
+    <Compile Include="$(ClientSrc)/Services/Json.cs" />
+    <Compile Include="$(ClientSrc)/Services/Log.cs" />
+    <Compile Include="$(ClientSrc)/Services/SyncService.cs" />
+    <Compile Include="$(ClientSrc)/Rdp/LoadBalanceInfo.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

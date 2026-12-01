@@ -1,0 +1,27 @@
+{{define "content"}}
+<h1>用户</h1>
+<table>
+  <tr><th>用户名</th><th>显示名</th><th>角色</th><th>二次验证</th><th>状态</th><th>授权</th><th>创建时间</th></tr>
+  {{range .Data}}
+  <tr>
+    <td><a href="/admin/users/{{.U.ID}}">{{.U.Username}}</a></td>
+    <td>{{.U.DisplayName}}</td>
+    <td>{{if .U.IsAdmin}}<span class="tag info">管理员</span>{{else}}使用者{{end}}</td>
+    <td>{{if .U.TOTPSecretEnc}}<span class="tag good">已开启</span>{{else}}<span class="tag warn">未开启</span>{{end}}</td>
+    <td>{{if .U.Disabled}}<span class="tag bad">已禁用</span>{{else}}正常{{end}}</td>
+    <td>{{.Grants}} 条</td>
+    <td>{{fmtTime .U.CreatedAt}}</td>
+  </tr>
+  {{end}}
+</table>
+
+<h2>新建用户</h2>
+<form method="post" action="/admin/users" class="card grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>用户名<input name="username" required pattern="[A-Za-z0-9._\-]{2,64}" title="字母、数字、点、下划线、减号，2-64 位"></label>
+  <label>显示名<input name="display_name" placeholder="例如 张三"></label>
+  <label>初始密码<input name="password" type="password" autocomplete="new-password" placeholder="不填则自动生成"></label>
+  <label class="check"><input type="checkbox" name="is_admin"> 管理员（可以登录控制台）</label>
+  <div><button class="primary">创建</button></div>
+</form>
+{{end}}

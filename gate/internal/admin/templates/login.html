@@ -1,0 +1,12 @@
+{{define "content"}}
+<div class="login">
+  <h1>云栈控制台</h1>
+  <form method="post" action="/admin/login" class="card">
+    <label>用户名<input name="username" value="{{.Data.Username}}" autocomplete="username" required autofocus></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    <label {{if not .Data.NeedTOTP}}class="muted"{{end}}>二次验证码{{if not .Data.NeedTOTP}}（如已开启）{{end}}
+      <input name="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+    <button class="primary">登录</button>
+  </form>
+</div>
+{{end}}

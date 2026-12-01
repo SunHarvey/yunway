@@ -1,0 +1,170 @@
+// Package journal 把审计日志和会话记录按天写入 JSON Lines 文件（每行一条），并支持倒序读取。
+package journal
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Journal 是一个按天切分的追加写日志。
+type Journal struct {
+	dir string
+	mu  sync.Mutex
+	f   *os.File
+	day string
+	now func() time.Time
+}
+
+// Open 打开（不存在时创建）日志目录。
+func Open(dir string) (*Journal, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Journal{dir: dir, now: time.Now}, nil
+}
+
+// Dir 返回日志目录。
+func (j *Journal) Dir() string { return j.dir }
+
+// Append 追加一条记录（任意可 JSON 序列化的值）。
+func (j *Journal) Append(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	day := j.now().Format("2006-01-02")
+	if j.f == nil || day != j.day {
+		if j.f != nil {
+			j.f.Close()
+		}
+		f, err := os.OpenFile(filepath.Join(j.dir, day+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			j.f = nil
+			return err
+		}
+		j.f, j.day = f, day
+	}
+	_, err = j.f.Write(b)
+	return err
+}
+
+// Close 关闭当前文件。
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f != nil {
+		err := j.f.Close()
+		j.f = nil
+		return err
+	}
+	return nil
+}
+
+// Days 返回所有有日志的日期（新的在前）。
+func (j *Journal) Days() ([]string, error) {
+	entries, err := os.ReadDir(j.dir)
+	if err != nil {
+		return nil, err
+	}
+	var days []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".jsonl") {
+			days = append(days, strings.TrimSuffix(name, ".jsonl"))
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(days)))
+	return days, nil
+}
+
+// ReadDay 读取某一天的全部记录（按时间倒序），每条交给 fn 解析；fn 返回 false 时停止。
+func (j *Journal) ReadDay(day string, fn func(raw []byte) bool) error {
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return fmt.Errorf("日期格式应为 YYYY-MM-DD")
+	}
+	f, err := os.Open(filepath.Join(j.dir, day+".jsonl"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	var lines [][]byte
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := make([]byte, len(sc.Bytes()))
+		copy(line, sc.Bytes())
+		lines = append(lines, line)
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !fn(lines[i]) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// ReadRecent 从最近一天开始倒序读取，最多读 maxDays 天、limit 条。
+func (j *Journal) ReadRecent(maxDays, limit int, fn func(raw []byte) bool) error {
+	days, err := j.Days()
+	if err != nil {
+		return err
+	}
+	n := 0
+	for i, d := range days {
+		if i >= maxDays {
+			break
+		}
+		stop := false
+		if err := j.ReadDay(d, func(raw []byte) bool {
+			if !fn(raw) {
+				return true // 过滤掉，继续读
+			}
+			n++
+			if n >= limit {
+				stop = true
+				return false
+			}
+			return true
+		}); err != nil {
+			return err
+		}
+		if stop {
+			break
+		}
+	}
+	return nil
+}
+
+// Prune 删除早于 keepDays 天的日志文件。
+func (j *Journal) Prune(keepDays int) (int, error) {
+	days, err := j.Days()
+	if err != nil {
+		return 0, err
+	}
+	cutoff := j.now().AddDate(0, 0, -keepDays).Format("2006-01-02")
+	removed := 0
+	for _, d := range days {
+		if d < cutoff {
+			if err := os.Remove(filepath.Join(j.dir, d+".jsonl")); err == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
+}

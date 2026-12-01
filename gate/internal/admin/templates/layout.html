@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - 云栈控制台</title>
+<link rel="stylesheet" href="/admin/static/style.css">
+<script src="/admin/static/app.js" defer></script>
+</head>
+<body>
+{{if .Admin}}
+<header class="top">
+  <div class="brand">云栈 <span>控制台</span></div>
+  <nav>
+    <a href="/admin/" class="{{if eq .Nav "dashboard"}}on{{end}}">概览</a>
+    <a href="/admin/users" class="{{if eq .Nav "users"}}on{{end}}">用户</a>
+    <a href="/admin/servers" class="{{if eq .Nav "servers"}}on{{end}}">服务器</a>
+    <a href="/admin/sessions" class="{{if eq .Nav "sessions"}}on{{end}}">会话</a>
+    <a href="/admin/audit" class="{{if eq .Nav "audit"}}on{{end}}">审计日志</a>
+  </nav>
+  <div class="me">
+    <a href="/admin/users/{{.Admin.ID}}">{{.Admin.DisplayName}}</a>
+    <form method="post" action="/admin/logout" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="link">退出</button>
+    </form>
+  </div>
+</header>
+{{end}}
+<main>
+  {{if .Flash}}<div class="flash ok">{{.Flash}}</div>{{end}}
+  {{if .FlashErr}}<div class="flash err">{{.FlashErr}}</div>{{end}}
+  {{template "content" .}}
+</main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{{define "content"}}
+<h1>审计日志</h1>
+<form method="get" action="/admin/audit" class="search">
+  <select name="day">{{$day := .Data.Day}}{{range .Data.Days}}<option value="{{.}}" {{if eq . $day}}selected{{end}}>{{.}}</option>{{end}}</select>
+  <input name="q" value="{{.Data.Query}}" placeholder="按操作、用户、服务器、IP 筛选">
+  <button>查看</button>
+</form>
+{{template "auditTable" .Data.Entries}}
+{{end}}

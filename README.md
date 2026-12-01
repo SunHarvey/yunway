@@ -1,0 +1,68 @@
+# 云栈 Yunway
+
+云栈是一个轻量的 Windows 远程桌面访问系统。使用者登录云栈客户端后，能看到自己有权限的 Windows 服务器，双击即可连接，不需要输入 Windows 账号密码。所有连接都经过云栈·关（Gate）转发，Windows 服务器的 3389 端口不对外开放。
+
+```
+云栈客户端 ──HTTPS 443──▶ 云栈·关 ◀─┐  登录、服务器列表、领一次性令牌、取 Windows 账号
+     │                                 │
+     └──RDP + 令牌 13389──▶ 云栈·关 ──内网 3389──▶ Windows 服务器
+```
+
+## 组成
+
+| 目录 | 名称 | 说明 |
+|---|---|---|
+| `gate/` | 云栈·关 | 服务端，Go 编写（只用标准库）：RDP 代理 + 客户端接口 + 管理控制台 + 自动改密 |
+| `client/` | 云栈 | Windows 客户端，C# WinForms + Windows 远程桌面控件，多标签 |
+| `gate/deploy/agent/` | 改密代理 | 安装在 Windows 服务器上的 PowerShell 脚本，用于自动改密 |
+
+## 主要功能
+
+- 客户端登录（支持二次验证），只显示有权限的服务器，双击连接，自动填写 Windows 密码
+- Windows 密码由控制台下发，客户端用 DPAPI 加密保存在本机，改密后自动同步
+- 代理只转发、不解密，资源消耗极低；令牌一次性、60 秒有效、绑定客户端 IP
+- 多标签、断线自动重连、后台标签闲置自动断开、电脑闲置自动锁定
+- 首次连接记录服务器公钥指纹，之后每次比对，防止中间人攻击
+- 管理控制台：用户、服务器、账号、授权、在线会话（可强制断开）、审计日志、安全检查
+- 自动改密（两阶段确认）、每日备份、钉钉/企业微信告警、不断开会话的平滑升级
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [开发计划](docs/ROADMAP.md) | 各阶段任务和当前状态 |
+| [环境准备](docs/setup.md) | 阿里云、Windows 的准备工作，令牌格式验证 |
+| [部署服务端](docs/deploy.md) | 安装、配置、启动云栈·关 |
+| [客户端](docs/client.md) | 编译、使用、常见问题 |
+| [自动改密](docs/rotation.md) | 安装 Windows 改密代理 |
+| [运维手册](docs/operations.md) | 备份恢复、平滑升级、告警、安全检查清单、故障排查 |
+| [联调测试清单](docs/testing.md) | 在 Windows 上逐项验证 |
+| [接口说明](docs/api.md) | 客户端和改密代理使用的接口 |
+
+## 快速开始（本地试用服务端）
+
+```bash
+cd gate
+go test ./...
+go build -o yunway-gate ./cmd/yunway-gate
+
+mkdir -p /tmp/yw && cat > /tmp/yw/config.json <<'JSON'
+{
+  "data_dir": "data",
+  "master_key_file": "master.key",
+  "api": {"listen": "127.0.0.1:8443"},
+  "proxy": {"listen": "127.0.0.1:13389", "public_host": "127.0.0.1", "public_port": 13389}
+}
+JSON
+export YUNWAY_CONFIG=/tmp/yw/config.json
+./yunway-gate init          # 生成主密钥，创建管理员并输出初始密码
+./yunway-gate serve         # 浏览器打开 http://127.0.0.1:8443/admin/
+```
+
+## 在 Mac 上检查客户端
+
+客户端只能在 Windows 上正式编译，但可以先在 Mac 上做编译检查和接口联调（需要 Go 和 .NET SDK：`brew install go dotnet`），说明见 [客户端](docs/client.md)：
+
+```bash
+client/check/check.sh
+```

@@ -1,0 +1,53 @@
+{
+  "data_dir": "/var/lib/yunway",
+  "master_key_file": "/etc/yunway/master.key",
+  "api": {
+    "listen": ":443",
+    "tls_cert": "/etc/yunway/tls/fullchain.pem",
+    "tls_key": "/etc/yunway/tls/privkey.pem",
+    "trust_proxy_header": false
+  },
+  "proxy": {
+    "listen": ":13389",
+    "public_host": "gate.example.com",
+    "public_port": 13389,
+    "first_packet_timeout": "10s",
+    "dial_timeout": "5s",
+    "skip_client_ip_check": false
+  },
+  "admin": {
+    "enabled": true,
+    "allowed_cidrs": [
+      "203.0.113.10/32"
+    ]
+  },
+  "security": {
+    "conn_token_ttl": "1m0s",
+    "client_session_ttl": "12h0m0s",
+    "admin_session_ttl": "2h0m0s",
+    "login_max_failures": 5,
+    "login_lockout": "15m0s",
+    "pubkey_policy": "tofu"
+  },
+  "alert": {
+    "webhook_url": "",
+    "window": "5m0s",
+    "login_failure_threshold": 20,
+    "token_reject_threshold": 50
+  },
+  "rotation": {
+    "interval": "0s",
+    "password_length": 20,
+    "max_attempts": 5
+  },
+  "client": {
+    "latest_version": "0.1.0",
+    "download_url": ""
+  },
+  "backup": {
+    "keep_days": 30
+  },
+  "shutdown_grace": "30m0s",
+  "log_retention_days": 180,
+  "log_level": "info"
+}

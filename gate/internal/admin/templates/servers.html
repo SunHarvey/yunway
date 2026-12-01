@@ -1,0 +1,27 @@
+{{define "content"}}
+<h1>服务器</h1>
+<table>
+  <tr><th>名称</th><th>分组</th><th>内网地址</th><th>Windows 账号</th><th>可访问用户</th><th>公钥指纹</th><th>改密代理</th></tr>
+  {{range .Data.Rows}}
+  <tr>
+    <td><a href="/admin/servers/{{.S.ID}}">{{.S.Name}}</a></td>
+    <td>{{.S.Group}}</td><td>{{.S.Address}}</td>
+    <td>{{if .Creds}}{{.Creds}} 个{{else}}<span class="tag warn">未配置</span>{{end}}</td>
+    <td>{{.Users}} 人</td>
+    <td>{{if .S.PubKeyFingerprint}}<code>{{short .S.PubKeyFingerprint}}</code>{{else}}<span class="muted">尚未记录</span>{{end}}</td>
+    <td>{{if .S.AgentKeyHash}}已配置{{else}}<span class="muted">-</span>{{end}}</td>
+  </tr>
+  {{else}}<tr><td colspan="7" class="muted">还没有服务器。</td></tr>{{end}}
+</table>
+
+<h2>添加服务器</h2>
+<form method="post" action="/admin/servers" class="card grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>名称<input name="name" required maxlength="100" placeholder="例如 生产-Web01"></label>
+  <label>分组<input name="group" list="groups" placeholder="例如 生产"></label>
+  <label>内网地址<input name="address" required placeholder="例如 172.16.0.10 或 172.16.0.10:3389"></label>
+  <label>说明<input name="description"></label>
+  <div><button class="primary">添加</button></div>
+  <datalist id="groups">{{range .Data.Groups}}<option value="{{.}}">{{end}}</datalist>
+</form>
+{{end}}

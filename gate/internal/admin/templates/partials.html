@@ -1,0 +1,36 @@
+{{define "online"}}
+{{if .Sessions}}
+<table>
+  <tr><th>用户</th><th>服务器</th><th>客户端 IP</th><th>开始时间</th><th>已连接</th><th></th></tr>
+  {{$csrf := .CSRF}}{{$back := .Back}}
+  {{range .Sessions}}
+  <tr>
+    <td><a href="/admin/users/{{.UserID}}">{{.Username}}</a></td>
+    <td><a href="/admin/servers/{{.ServerID}}">{{.ServerName}}</a></td>
+    <td>{{.ClientIP}}</td><td>{{fmtTime .Start}}</td><td>{{since .Start}}</td>
+    <td class="right">
+      <form method="post" action="/admin/sessions/{{.ID}}/kill" class="inline" data-confirm="断开这个会话？10 分钟内该用户不能重新连接这台服务器。">
+        <input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="back" value="{{$back}}">
+        <button class="danger small">强制断开</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="muted">当前没有在线会话。</p>{{end}}
+{{end}}
+
+{{define "auditTable"}}
+{{if .}}
+<table class="audit">
+  <tr><th>时间</th><th>操作</th><th>结果</th><th>用户</th><th>服务器</th><th>IP</th><th>说明</th><th>操作人</th></tr>
+  {{range .}}
+  <tr>
+    <td class="nowrap">{{fmtTime .Time}}</td><td class="nowrap">{{.Action}}</td>
+    <td>{{if .OK}}<span class="tag good">成功</span>{{else}}<span class="tag bad">失败</span>{{end}}</td>
+    <td>{{.Username}}</td><td>{{.ServerName}}</td><td>{{.IP}}</td><td>{{.Detail}}</td><td>{{.Operator}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="muted">没有记录。</p>{{end}}
+{{end}}

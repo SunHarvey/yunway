@@ -1,0 +1,107 @@
+{{define "content"}}
+{{$s := .Data.S}}{{$csrf := .CSRF}}
+<p class="crumb"><a href="/admin/servers">服务器</a> / {{$s.Name}}</p>
+<h1>{{$s.Name}} <small>{{$s.Address}}</small></h1>
+
+<div class="cols">
+<section>
+  <h2>Windows 账号</h2>
+  {{if .Data.Credentials}}
+  <table>
+    <tr><th>适用于</th><th>Windows 用户名</th><th>版本</th><th>更新时间</th><th>自动改密</th><th></th></tr>
+    {{range .Data.Credentials}}
+    <tr>
+      <td>{{if .ForUser}}<a href="/admin/users/{{.ForUser.ID}}">{{.ForUser.Username}}</a> 专用{{else}}默认（所有人）{{end}}</td>
+      <td>{{.C.Username}}</td><td>{{.C.Version}}</td><td>{{fmtTime .C.UpdatedAt}}</td>
+      <td>{{if .C.Pending}}<span class="tag warn">进行中</span> 已尝试 {{.C.Pending.Attempts}} 次{{if .C.Pending.LastError}}：{{.C.Pending.LastError}}{{end}}
+          {{else if .C.RotatedAt}}上次 {{fmtTime .C.RotatedAt}}{{else}}<span class="muted">-</span>{{end}}</td>
+      <td class="right nowrap">
+        {{if $s.AgentKeyHash}}
+        <form method="post" action="/admin/servers/{{$s.ID}}/credentials/{{.C.ID}}/rotate" class="inline" data-confirm="现在为 {{.C.Username}} 自动生成新密码并修改？">
+          <input type="hidden" name="csrf" value="{{$csrf}}"><button class="small">立即改密</button>
+        </form>
+        {{end}}
+        <form method="post" action="/admin/servers/{{$s.ID}}/credentials/{{.C.ID}}/delete" class="inline" data-confirm="删除这个账号？">
+          <input type="hidden" name="csrf" value="{{$csrf}}"><button class="small danger">删除</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="flash err">还没有配置 Windows 账号，使用者无法连接这台服务器。</p>{{end}}
+
+  <form method="post" action="/admin/servers/{{$s.ID}}/credentials" class="card">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="label">设置账号（已存在则修改密码，版本号加一，客户端下次连接时自动使用新密码）</div>
+    <label>适用于
+      <select name="user_id">
+        <option value="">默认（所有有权限的人）</option>
+        {{range .Data.Users}}<option value="{{.ID}}">{{.Username}} 专用</option>{{end}}
+      </select>
+    </label>
+    <label>Windows 用户名<input name="win_user" required placeholder="例如 administrator 或 DOMAIN\user"></label>
+    <label>Windows 密码<input name="win_password" type="password" autocomplete="new-password" required></label>
+    <button class="primary">保存账号</button>
+  </form>
+
+  <h2>可以访问的用户</h2>
+  <p>{{range .Data.Granted}}<a class="tag" href="/admin/users/{{.ID}}">{{.Username}}</a> {{else}}<span class="muted">还没有用户被授权。在用户页面里授权。</span>{{end}}</p>
+
+  <h2>在线会话</h2>
+  {{template "online" dict "Sessions" .Data.Sessions "CSRF" .CSRF "Back" (print "/admin/servers/" $s.ID)}}
+</section>
+
+<section>
+  <h2>基本信息</h2>
+  <form method="post" action="/admin/servers/{{$s.ID}}" class="card">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>名称<input name="name" value="{{$s.Name}}" required maxlength="100"></label>
+    <label>分组<input name="group" value="{{$s.Group}}" list="groups"></label>
+    <label>内网地址<input name="address" value="{{$s.Address}}" required></label>
+    <label>说明<input name="description" value="{{$s.Description}}"></label>
+    <p class="muted">修改地址会清空公钥指纹。</p>
+    <button>保存</button>
+    <datalist id="groups">{{range .Data.Groups}}<option value="{{.}}">{{end}}</datalist>
+  </form>
+
+  <h2>服务器公钥指纹</h2>
+  <div class="card">
+    {{if $s.PubKeyFingerprint}}
+      <code class="wrap">{{$s.PubKeyFingerprint}}</code>
+      <p class="muted">记录于 {{fmtTime $s.PubKeyPinnedAt}}。客户端每次连接都会比对，不一致时中断连接并告警。</p>
+      <form method="post" action="/admin/servers/{{$s.ID}}/pubkey/reset" data-confirm="只有在服务器重装系统或更换证书后才需要重置。继续？">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger">重置指纹</button>
+      </form>
+    {{else}}
+      <p class="muted">尚未记录，第一次连接时自动记录。</p>
+    {{end}}
+  </div>
+
+  <h2>自动改密</h2>
+  <div class="card">
+    {{if $s.AgentKeyHash}}
+      <p><span class="tag good">已配置改密代理</span> 最近联系：{{fmtTime $s.AgentLastSeen}}</p>
+      {{if not .Data.Rotation}}<p class="muted">配置文件里没有设置 rotation.interval，只会在点击"立即改密"时改密。</p>{{end}}
+    {{else}}
+      <p class="muted">在 Windows 上安装改密代理后，云栈可以定期自动修改这台服务器的 Windows 密码。</p>
+    {{end}}
+    <form method="post" action="/admin/servers/{{$s.ID}}/agent-key" class="inline" data-confirm="生成新的改密代理密钥？旧密钥会立即失效。">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><button>{{if $s.AgentKeyHash}}重新生成密钥{{else}}生成改密代理密钥{{end}}</button>
+    </form>
+    {{if $s.AgentKeyHash}}
+    <form method="post" action="/admin/servers/{{$s.ID}}/agent-key/delete" class="inline" data-confirm="移除改密代理？进行中的改密会被取消。">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger">移除</button>
+    </form>
+    {{end}}
+  </div>
+
+  <h2>删除服务器</h2>
+  <form method="post" action="/admin/servers/{{$s.ID}}/delete" class="card">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p class="muted">会同时删除它的 Windows 账号和相关授权。请输入服务器名称确认：</p>
+    <input name="confirm" placeholder="{{$s.Name}}">
+    <button class="danger">删除</button>
+  </form>
+</section>
+</div>
+{{end}}

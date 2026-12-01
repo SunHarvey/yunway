@@ -1,0 +1,88 @@
+{{define "content"}}
+{{$u := .Data.U}}
+<p class="crumb"><a href="/admin/users">用户</a> / {{$u.Username}}</p>
+<h1>{{$u.DisplayName}} <small>{{$u.Username}}</small>
+  {{if $u.IsAdmin}}<span class="tag info">管理员</span>{{end}}
+  {{if $u.Disabled}}<span class="tag bad">已禁用</span>{{end}}</h1>
+
+<div class="cols">
+<section>
+  <h2>基本信息</h2>
+  <form method="post" action="/admin/users/{{$u.ID}}" class="card">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>显示名<input name="display_name" value="{{$u.DisplayName}}"></label>
+    <label class="check"><input type="checkbox" name="is_admin" {{if $u.IsAdmin}}checked{{end}} {{if .Data.Self}}disabled{{end}}> 管理员</label>
+    {{if .Data.Self}}<input type="hidden" name="is_admin" value="on">{{end}}
+    <label class="check"><input type="checkbox" name="disabled" {{if $u.Disabled}}checked{{end}} {{if .Data.Self}}disabled{{end}}> 禁用（禁用后立即断开其所有会话）</label>
+    <button>保存</button>
+  </form>
+
+  <h2>密码</h2>
+  <form method="post" action="/admin/users/{{$u.ID}}/password" class="card" data-confirm="重置密码后，该用户已登录的客户端需要重新登录。继续？">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>新密码<input name="password" type="password" autocomplete="new-password" placeholder="不填则自动生成"></label>
+    <button>重置密码</button>
+  </form>
+
+  <h2>二次验证</h2>
+  <div class="card">
+    {{if $u.TOTPSecretEnc}}<p><span class="tag good">已开启</span></p>{{else}}<p><span class="tag warn">未开启</span> 建议所有账号开启，管理员必须开启。</p>{{end}}
+    <form method="post" action="/admin/users/{{$u.ID}}/totp" class="inline" data-confirm="生成新的二次验证密钥？旧的验证器将失效。">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button>{{if $u.TOTPSecretEnc}}重新生成密钥{{else}}开启二次验证{{end}}</button>
+    </form>
+    {{if $u.TOTPSecretEnc}}
+    <form method="post" action="/admin/users/{{$u.ID}}/totp/disable" class="inline" data-confirm="关闭二次验证？">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="danger">关闭</button>
+    </form>
+    {{end}}
+  </div>
+
+  <h2>强制下线</h2>
+  <form method="post" action="/admin/users/{{$u.ID}}/logout" class="card" data-confirm="让该用户所有已登录的客户端失效，并断开其所有远程桌面会话？">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p class="muted">所有已登录的客户端需要重新登录；正在进行的远程桌面会话会被断开，10 分钟内不能重连。</p>
+    <button class="danger">强制下线</button>
+  </form>
+</section>
+
+<section>
+  <h2>授权</h2>
+  <form method="post" action="/admin/users/{{$u.ID}}/grants" class="card">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if .Data.Groups}}
+    <div class="label">按分组授权（以后加入该分组的服务器自动生效）</div>
+    <div class="checks">
+      {{range .Data.Groups}}<label class="check"><input type="checkbox" name="group" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}}</label>{{end}}
+    </div>
+    {{end}}
+    <div class="label">按服务器授权</div>
+    <div class="checks">
+      {{range .Data.Servers}}<label class="check"><input type="checkbox" name="server" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}}</label>{{else}}<p class="muted">还没有服务器。</p>{{end}}
+    </div>
+    <button class="primary">保存授权</button>
+  </form>
+
+  {{if .Data.Credentials}}
+  <h2>专用 Windows 账号</h2>
+  <table>
+    <tr><th>服务器</th><th>Windows 账号</th><th>版本</th></tr>
+    {{range .Data.Credentials}}<tr><td>{{if .Server}}<a href="/admin/servers/{{.Server.ID}}">{{.Server.Name}}</a>{{end}}</td><td>{{.Cred.Username}}</td><td>{{.Cred.Version}}</td></tr>{{end}}
+  </table>
+  {{end}}
+
+  <h2>在线会话</h2>
+  {{template "online" dict "Sessions" .Data.Sessions "CSRF" .CSRF "Back" (print "/admin/users/" $u.ID)}}
+
+  {{if not .Data.Self}}
+  <h2>删除用户</h2>
+  <form method="post" action="/admin/users/{{$u.ID}}/delete" class="card" data-confirm="删除用户 {{$u.Username}}？其授权和专用账号会一并删除，不能恢复。">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p class="muted">一般建议使用"禁用"，删除后审计日志里仍保留该用户的记录。</p>
+    <button class="danger">删除</button>
+  </form>
+  {{end}}
+</section>
+</div>
+{{end}}

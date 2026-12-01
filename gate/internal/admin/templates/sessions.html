@@ -1,0 +1,23 @@
+{{define "content"}}
+<h1>会话</h1>
+<h2>在线会话</h2>
+{{template "online" dict "Sessions" .Data.Online "CSRF" .CSRF "Back" "/admin/sessions"}}
+
+<h2>历史会话 <small>最近 31 天，最多 300 条</small></h2>
+<form method="get" action="/admin/sessions" class="search">
+  <input name="q" value="{{.Data.Query}}" placeholder="按用户、服务器、IP 筛选">
+  <button>筛选</button>
+</form>
+{{if .Data.History}}
+<table>
+  <tr><th>开始</th><th>结束</th><th>时长</th><th>用户</th><th>服务器</th><th>客户端 IP</th><th>上行</th><th>下行</th><th>结束原因</th></tr>
+  {{range .Data.History}}
+  <tr>
+    <td class="nowrap">{{fmtTime .Start}}</td><td class="nowrap">{{fmtTime .End}}</td><td class="nowrap">{{dur .Start .End}}</td>
+    <td>{{.Username}}</td><td>{{.ServerName}}</td><td>{{.ClientIP}}</td>
+    <td>{{bytes .BytesUp}}</td><td>{{bytes .BytesDown}}</td><td>{{reason .EndReason}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="muted">没有记录。</p>{{end}}
+{{end}}

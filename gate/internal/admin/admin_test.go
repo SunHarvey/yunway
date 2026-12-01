@@ -1,0 +1,186 @@
+package admin_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"yunway/gate/internal/admin"
+	"yunway/gate/internal/core"
+	"yunway/gate/internal/testutil"
+)
+
+type env struct {
+	t      *testing.T
+	c      *core.Core
+	ts     *httptest.Server
+	client *http.Client
+}
+
+func newEnv(t *testing.T, cidrs ...string) *env {
+	c := testutil.NewCore(t)
+	c.Cfg.Admin.AllowedCIDRs = cidrs
+	h, err := admin.New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.Register(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if _, _, err := c.CreateUser("boss", "老板", "Boss-Pass-123", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.CreateUser("bob", "Bob", "Bob-Pass-1234", false); err != nil {
+		t.Fatal(err)
+	}
+	return &env{t: t, c: c, ts: ts, client: cl}
+}
+
+func (e *env) get(path string) (int, string) {
+	e.t.Helper()
+	resp, err := e.client.Get(e.ts.URL + path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func (e *env) post(path string, form url.Values) (int, string, string) {
+	e.t.Helper()
+	resp, err := e.client.PostForm(e.ts.URL+path, form)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Location"), string(b)
+}
+
+var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+func (e *env) login(user, pw string) string {
+	e.t.Helper()
+	st, loc, body := e.post("/admin/login", url.Values{"username": {user}, "password": {pw}})
+	if st != http.StatusSeeOther || loc != "/admin/" {
+		e.t.Fatalf("登录失败: %d %s %s", st, loc, body)
+	}
+	_, page := e.get("/admin/")
+	m := csrfRe.FindStringSubmatch(page)
+	if m == nil {
+		e.t.Fatalf("页面中没有 CSRF 值: %s", page)
+	}
+	return m[1]
+}
+
+func TestAdminFlow(t *testing.T) {
+	e := newEnv(t)
+
+	if st, loc, _ := e.post("/admin/login", url.Values{"username": {"bob"}, "password": {"Bob-Pass-1234"}}); st == http.StatusSeeOther {
+		t.Fatalf("非管理员不应能登录控制台: %s", loc)
+	}
+	if st, _ := e.get("/admin/users"); st != http.StatusFound {
+		t.Fatalf("未登录应跳转登录页, got %d", st)
+	}
+	csrf := e.login("boss", "Boss-Pass-123")
+
+	for _, p := range []string{"/admin/", "/admin/users", "/admin/servers", "/admin/sessions", "/admin/audit"} {
+		if st, body := e.get(p); st != 200 || !strings.Contains(body, "云栈") {
+			t.Fatalf("%s 渲染失败: %d", p, st)
+		}
+	}
+
+	// 没有 CSRF 的修改请求应被拒绝
+	if st, _, _ := e.post("/admin/servers", url.Values{"name": {"x"}, "address": {"10.0.0.1"}}); st != http.StatusForbidden {
+		t.Fatalf("缺少 CSRF 应返回 403, got %d", st)
+	}
+
+	// 添加服务器
+	st, loc, _ := e.post("/admin/servers", url.Values{"csrf": {csrf}, "name": {"web1"}, "group": {"生产"}, "address": {"10.0.0.5"}})
+	if st != http.StatusSeeOther || !strings.HasPrefix(loc, "/admin/servers/") {
+		t.Fatalf("添加服务器失败: %d %s", st, loc)
+	}
+	srv := e.c.Store.Snapshot().ServerByName("web1")
+	if srv == nil || srv.Address != "10.0.0.5:3389" {
+		t.Fatalf("服务器未保存或地址未补端口: %+v", srv)
+	}
+	if st, body := e.get("/admin/servers/" + srv.ID); st != 200 || !strings.Contains(body, "web1") {
+		t.Fatalf("服务器详情渲染失败: %d", st)
+	}
+
+	// 设置 Windows 账号
+	if st, _, _ := e.post("/admin/servers/"+srv.ID+"/credentials", url.Values{"csrf": {csrf}, "win_user": {"administrator"}, "win_password": {"Win-1"}}); st != http.StatusSeeOther {
+		t.Fatalf("保存账号失败: %d", st)
+	}
+	if cr := e.c.Store.Snapshot().CredentialFor(srv.ID, ""); cr == nil || cr.Username != "administrator" {
+		t.Fatal("账号未保存")
+	}
+
+	// 给 bob 授权分组
+	bob := e.c.Store.Snapshot().UserByName("bob")
+	if st, _, _ := e.post("/admin/users/"+bob.ID+"/grants", url.Values{"csrf": {csrf}, "group": {"生产"}}); st != http.StatusSeeOther {
+		t.Fatalf("保存授权失败: %d", st)
+	}
+	if !e.c.Store.Snapshot().IsGranted(bob.ID, srv.ID) {
+		t.Fatal("授权未生效")
+	}
+	if st, body := e.get("/admin/users/" + bob.ID); st != 200 || !strings.Contains(body, "checked") {
+		t.Fatalf("用户详情渲染失败: %d", st)
+	}
+
+	// 开启 TOTP 显示一次性密钥
+	_, _, body := e.post("/admin/users/"+bob.ID+"/totp", url.Values{"csrf": {csrf}})
+	if !strings.Contains(body, "otpauth://totp/") {
+		t.Fatalf("应显示 TOTP 链接: %s", body)
+	}
+
+	// 新建用户（自动生成密码）
+	_, _, body = e.post("/admin/users", url.Values{"csrf": {csrf}, "username": {"carol"}})
+	if !strings.Contains(body, "初始密码") {
+		t.Fatal("应显示初始密码")
+	}
+
+	// 生成改密代理密钥
+	_, _, body = e.post("/admin/servers/"+srv.ID+"/agent-key", url.Values{"csrf": {csrf}})
+	if !strings.Contains(body, srv.ID+".") || !strings.Contains(body, "agent.json") {
+		t.Fatal("应显示改密代理密钥")
+	}
+
+	// 不能禁用自己
+	boss := e.c.Store.Snapshot().UserByName("boss")
+	_, loc, _ = e.post("/admin/users/"+boss.ID, url.Values{"csrf": {csrf}, "is_admin": {"on"}, "disabled": {"on"}})
+	if !strings.Contains(loc, "err=") {
+		t.Fatal("禁用自己应报错")
+	}
+
+	// 审计日志里应有管理员操作
+	if _, body := e.get("/admin/audit"); !strings.Contains(body, "admin.server.create") {
+		t.Fatal("审计日志中应有添加服务器的记录")
+	}
+
+	// 退出后 Cookie 失效
+	e.post("/admin/logout", url.Values{"csrf": {csrf}})
+	if st, _ := e.get("/admin/"); st != http.StatusFound {
+		t.Fatalf("退出后应跳转登录页, got %d", st)
+	}
+}
+
+func TestAdminIPAllowlist(t *testing.T) {
+	e := newEnv(t, "203.0.113.0/24")
+	if st, _ := e.get("/admin/login"); st != http.StatusNotFound {
+		t.Fatalf("不在允许网段的 IP 应看不到控制台, got %d", st)
+	}
+	e2 := newEnv(t, "127.0.0.0/8")
+	if st, _ := e2.get("/admin/login"); st != 200 {
+		t.Fatalf("允许网段的 IP 应能访问, got %d", st)
+	}
+}
