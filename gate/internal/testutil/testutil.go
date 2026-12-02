@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"yunway/gate/internal/config"
 	"yunway/gate/internal/core"
@@ -13,8 +14,8 @@ import (
 	"yunway/gate/internal/secret"
 )
 
-// NewCore 在临时目录中创建一个可用的 Core。
-func NewCore(t testing.TB) *core.Core {
+// NewCore 在临时目录中创建一个可用的 Core。opts 可以在打开前修改配置。
+func NewCore(t testing.TB, opts ...func(*config.Config)) *core.Core {
 	t.Helper()
 	password.Iterations = 1000 // 测试中加快密码哈希
 	dir := t.TempDir()
@@ -22,6 +23,10 @@ func NewCore(t testing.TB) *core.Core {
 	cfg.DataDir = filepath.Join(dir, "data")
 	cfg.MasterKeyFile = filepath.Join(dir, "master.key")
 	cfg.Proxy.PublicHost = "gate.test"
+	cfg.Proxy.DialTimeout = config.D(2 * time.Second)
+	for _, o := range opts {
+		o(cfg)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

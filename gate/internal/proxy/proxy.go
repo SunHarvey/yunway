@@ -1,11 +1,14 @@
 // Package proxy 实现云栈·关的 RDP 代理：读取第一个包里的令牌，校验后连接目标 Windows，之后原样双向转发。
 //
-// 代理不解密 RDP 流量，所以 CPU 和内存消耗都很低；
-// 在 Linux 上两个 TCP 连接之间的 io.Copy 会自动使用 splice，在内核里直接搬运数据。
+// 云栈客户端到代理这一段外面再包一层 TLS（客户端按 HTTPS 接口给出的指纹校验 Gate 的证书），
+// 代理解开这层 TLS 后读取令牌；里面远程桌面自己的 TLS/CredSSP 由客户端和 Windows 直接完成，代理不解密。
+// 是否是外层 TLS 按第一个字节判断：0x16 是 TLS 握手，0x03 是普通 RDP（TPKT）。
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -46,6 +49,7 @@ type SessionRecord struct {
 	BytesUp    int64     `json:"bytes_up"`   // 客户端 → Windows
 	BytesDown  int64     `json:"bytes_down"` // Windows → 客户端
 	EndReason  string    `json:"end_reason"`
+	TLS        bool      `json:"tls"` // 客户端到 Gate 是否有外层 TLS
 }
 
 // Duration 返回会话时长。
@@ -55,7 +59,13 @@ func (r SessionRecord) Duration() time.Duration { return r.End.Sub(r.Start) }
 type Options struct {
 	FirstPacketTimeout time.Duration
 	DialTimeout        time.Duration
-	Logger             *slog.Logger
+	// TLSConfig 是外层 TLS 的配置，为 nil 时不接受 TLS 连接。
+	TLSConfig *tls.Config
+	// AllowPlain 为 true 时也接受不加外层 TLS 的普通 RDP 连接。
+	AllowPlain bool
+	// RequireNLA 为 true 时，Windows 没有选用网络级身份验证（NLA）就断开连接。
+	RequireNLA bool
+	Logger     *slog.Logger
 	// OnSessionStart / OnSessionEnd / OnReject 是可选的回调（写审计、告警计数等）。
 	OnSessionStart func(SessionInfo)
 	OnSessionEnd   func(SessionRecord)
@@ -72,6 +82,7 @@ type SessionInfo struct {
 	ClientIP   string    `json:"client_ip"`
 	Target     string    `json:"target"`
 	Start      time.Time `json:"start"`
+	TLS        bool      `json:"tls"`
 }
 
 type session struct {
@@ -183,12 +194,44 @@ func (s *Server) handle(c net.Conn) {
 		s.mu.Unlock()
 	}()
 
-	c.SetReadDeadline(time.Now().Add(s.opts.FirstPacketTimeout))
-	pkt, err := ReadFirstPacket(c)
+	// 外层 TLS 握手和第一个包都要在 FirstPacketTimeout 内完成。
+	c.SetDeadline(time.Now().Add(s.opts.FirstPacketTimeout))
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(c, first); err != nil {
+		s.reject(c, ip, "bad_packet", err)
+		return
+	}
+	var client net.Conn = c
+	var pkt []byte
+	var err error
+	secure := false
+	switch first[0] {
+	case 0x16: // TLS 握手（ClientHello）
+		if s.opts.TLSConfig == nil {
+			s.reject(c, ip, "tls_unavailable", nil)
+			return
+		}
+		tc := tls.Server(&prefixConn{Conn: c, prefix: first}, s.opts.TLSConfig)
+		if err := tc.Handshake(); err != nil {
+			s.reject(c, ip, "tls_handshake_failed", err)
+			return
+		}
+		client, secure = tc, true
+		pkt, err = ReadFirstPacket(tc)
+	case tpktVersion:
+		if !s.opts.AllowPlain {
+			s.reject(c, ip, "plain_rdp_disabled", errors.New("没有外层 TLS 的普通 RDP 连接已关闭（proxy.allow_plain_rdp）"))
+			return
+		}
+		pkt, err = ReadFirstPacket(io.MultiReader(bytes.NewReader(first), c))
+	default:
+		err = ErrBadPacket
+	}
 	if err != nil {
 		s.reject(c, ip, "bad_packet", err)
 		return
 	}
+	c.SetDeadline(time.Time{}) // 之后的拨号、等待 Windows 答复各有超时
 	tok, err := ExtractToken(pkt)
 	if err != nil {
 		s.reject(c, ip, "no_token", err)
@@ -211,13 +254,46 @@ func (s *Server) handle(c net.Conn) {
 		s.reject(c, ip, "dial_failed", err)
 		return
 	}
-	c.SetReadDeadline(time.Time{})
 	if _, err := up.Write(pkt); err != nil {
 		up.Close()
 		s.reject(c, ip, "upstream_write_failed", err)
 		return
 	}
-
+	var confirm []byte
+	if s.opts.RequireNLA {
+		// 先看 Windows 选了哪种安全协议：没有 NLA 时，密码会在没有和 Windows 公钥绑定的情况下发出，直接断开。
+		up.SetReadDeadline(time.Now().Add(s.opts.FirstPacketTimeout))
+		confirm, err = ReadTPKT(up)
+		var neg Negotiation
+		if err == nil {
+			neg, err = ParseConnectionConfirm(confirm)
+		}
+		up.SetReadDeadline(time.Time{})
+		if err != nil {
+			up.Close()
+			s.reject(c, ip, "bad_confirm", err)
+			return
+		}
+		if neg.Failed {
+			// 协商失败时 Windows 会自己断开，把原因转给客户端显示。
+			client.Write(confirm)
+			up.Close()
+			s.reject(c, ip, "negotiation_failed", errors.New(neg.String()))
+			return
+		}
+		if !neg.NLA() {
+			up.Close()
+			s.log.Warn("Windows 没有使用网络级身份验证（NLA），已断开", "server", target.ServerName,
+				"address", target.Address, "negotiation", neg.String())
+			s.reject(c, ip, "nla_required", errors.New(neg.String()))
+			return
+		}
+		if _, err := client.Write(confirm); err != nil {
+			up.Close()
+			s.reject(c, ip, "client_write_failed", err)
+			return
+		}
+	}
 	sess := &session{
 		info: SessionInfo{
 			ID:         ids.New(),
@@ -228,8 +304,9 @@ func (s *Server) handle(c net.Conn) {
 			ClientIP:   ip,
 			Target:     target.Address,
 			Start:      time.Now(),
+			TLS:        secure,
 		},
-		client:   c,
+		client:   client,
 		upstream: up,
 	}
 	s.mu.Lock()
@@ -246,18 +323,18 @@ func (s *Server) handle(c net.Conn) {
 	s.mu.Unlock()
 	defer s.sessWG.Done()
 
-	s.log.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip)
+	s.log.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip, "tls", secure)
 	if s.opts.OnSessionStart != nil {
 		s.opts.OnSessionStart(sess.info)
 	}
 
 	upBytes := make(chan int64, 1)
 	go func() {
-		n, _ := io.Copy(up, c) // 客户端 → Windows
+		n, _ := io.Copy(up, client) // 客户端 → Windows
 		sess.close("client_closed")
 		upBytes <- n
 	}()
-	down, _ := io.Copy(c, up) // Windows → 客户端
+	down, _ := io.Copy(client, up) // Windows → 客户端
 	sess.close("server_closed")
 	upN := <-upBytes
 
@@ -277,14 +354,30 @@ func (s *Server) handle(c net.Conn) {
 		Start:      sess.info.Start,
 		End:        time.Now(),
 		BytesUp:    upN + int64(len(pkt)),
-		BytesDown:  down,
+		BytesDown:  down + int64(len(confirm)),
 		EndReason:  reason,
+		TLS:        secure,
 	}
 	s.log.Info("会话结束", "session", rec.ID, "user", rec.Username, "server", rec.ServerName,
 		"duration", rec.Duration().Round(time.Second).String(), "reason", rec.EndReason)
 	if s.opts.OnSessionEnd != nil {
 		s.opts.OnSessionEnd(rec)
 	}
+}
+
+// prefixConn 先返回已经读出的字节，再从底层连接读取。
+type prefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (p *prefixConn) Read(b []byte) (int, error) {
+	if len(p.prefix) > 0 {
+		n := copy(b, p.prefix)
+		p.prefix = p.prefix[n:]
+		return n, nil
+	}
+	return p.Conn.Read(b)
 }
 
 // Sessions 返回当前在线会话（按开始时间倒序）。

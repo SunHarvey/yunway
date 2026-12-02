@@ -64,16 +64,16 @@
     <datalist id="groups">{{range .Data.Groups}}<option value="{{.}}">{{end}}</datalist>
   </form>
 
-  <h2>服务器公钥指纹</h2>
+  <h2>服务器证书公钥指纹</h2>
   <div class="card">
     {{if $s.PubKeyFingerprint}}
       <code class="wrap">{{$s.PubKeyFingerprint}}</code>
-      <p class="muted">记录于 {{fmtTime $s.PubKeyPinnedAt}}。客户端每次连接都会比对，不一致时中断连接并告警。</p>
-      <form method="post" action="/admin/servers/{{$s.ID}}/pubkey/reset" data-confirm="只有在服务器重装系统或更换证书后才需要重置。继续？">
+      <p class="muted">记录于 {{fmtTime $s.PubKeyPinnedAt}}。使用者每次连接前，Gate 都会自己连一次这台 Windows 取远程桌面证书的公钥比对，不一致时拒绝连接并告警。</p>
+      <form method="post" action="/admin/servers/{{$s.ID}}/pubkey/reset" data-confirm="只有在服务器重装系统或更换证书、并且核对过新指纹之后才需要重置（核对方法见运维手册）。继续？">
         <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger">重置指纹</button>
       </form>
     {{else}}
-      <p class="muted">尚未记录，第一次连接时自动记录。</p>
+      <p class="muted">尚未记录，下一次有人连接时 Gate 自动记录。</p>
     {{end}}
   </div>
 

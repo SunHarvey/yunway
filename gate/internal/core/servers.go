@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,28 @@ func (c *Core) UpdateServer(id, name, group, addr, desc string) error {
 		}
 		s.Name, s.Group, s.Address, s.Description = name, strings.TrimSpace(group), a, strings.TrimSpace(desc)
 		s.UpdatedAt = c.Now()
+		return nil
+	})
+}
+
+var fingerprintRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// SetServerPubkey 手动设置服务器证书公钥指纹（64 位十六进制 SHA-256），fp 为空表示清除、下次连接时重新记录。
+func (c *Core) SetServerPubkey(id, fp string) error {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if fp != "" && !fingerprintRe.MatchString(fp) {
+		return errors.New("指纹应为 64 位十六进制 SHA-256")
+	}
+	return c.Store.Update(func(st *store.State) error {
+		s := st.ServerByID(id)
+		if s == nil {
+			return ErrServerUnknown
+		}
+		s.PubKeyFingerprint, s.PubKeyPinnedAt = fp, nil
+		if fp != "" {
+			now := c.Now()
+			s.PubKeyPinnedAt = &now
+		}
 		return nil
 	})
 }

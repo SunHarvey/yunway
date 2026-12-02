@@ -7,7 +7,7 @@
 # 端口被占用时可以换：YW_API_PORT=28443 YW_PROXY_PORT=33389 YW_WIN_PORT=43389 ./check.sh
 #
 # 注意：这里通过不代表在 Windows 上一定能通过。远程桌面控件相关的代码只做了编译检查（对照的是替身），
-# 真正的连接、自动填密码、证书比对仍要按 docs/testing.md 在 Windows 上测试。
+# 真正的连接、自动填密码、服务器证书比对仍要按 docs/testing.md 在 Windows 上测试。
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -52,9 +52,11 @@ cat >"$work/config.json" <<JSON
   "data_dir": "$work/data",
   "master_key_file": "$work/master.key",
   "api": {"listen": "127.0.0.1:$api_port"},
-  "proxy": {"listen": "127.0.0.1:$proxy_port", "public_host": "127.0.0.1", "public_port": $proxy_port}
+  "proxy": {"listen": "127.0.0.1:$proxy_port", "public_host": "127.0.0.1", "public_port": $proxy_port},
+  "security": {"pubkey_policy": "off"}
 }
 JSON
+# 假 Windows 只回复协商结果、不做 TLS，没法让 Gate 取证书，所以这里关掉证书比对（Gate 自己的 go test 覆盖了比对）。
 export YUNWAY_CONFIG="$work/config.json"
 gate="$work/yunway-gate"
 user_pass="$(openssl rand -hex 8)Aa1!"

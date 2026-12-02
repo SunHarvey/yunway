@@ -12,6 +12,7 @@ import (
 	"yunway/gate/internal/api"
 	"yunway/gate/internal/core"
 	"yunway/gate/internal/ids"
+	"yunway/gate/internal/proxy"
 	"yunway/gate/internal/store"
 	"yunway/gate/internal/testutil"
 	"yunway/gate/internal/totp"
@@ -23,6 +24,7 @@ type env struct {
 	ts  *httptest.Server
 	srv *store.Server
 	usr *store.User
+	win *testutil.FakeWindows
 }
 
 func newEnv(t *testing.T) *env {
@@ -35,7 +37,8 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := c.CreateServer("web1", "生产", "10.0.0.5", "")
+	win := testutil.NewFakeWindows(t)
+	s, err := c.CreateServer("web1", "生产", win.Addr, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +49,7 @@ func newEnv(t *testing.T) *env {
 	if _, err := c.SetCredential(s.ID, "", "administrator", "Win-Pass-1"); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, c: c, ts: ts, srv: s, usr: u}
+	return &env{t: t, c: c, ts: ts, srv: s, usr: u, win: win}
 }
 
 func (e *env) do(method, path, tok string, body any, out any) int {
@@ -117,6 +120,9 @@ func TestClientFlow(t *testing.T) {
 	if conn["host"] != "gate.test" || !strings.HasPrefix(conn["token"].(string), "yw1.") {
 		t.Fatalf("领令牌结果不对: %v", conn)
 	}
+	if fp, _ := e.c.ProxyCert.Fingerprint(); conn["tls_sha256"] != fp || len(fp) != 64 {
+		t.Fatalf("应返回代理证书指纹 %s: %v", fp, conn["tls_sha256"])
+	}
 	if _, err := e.c.Authorize(conn["token"].(string), "127.0.0.1"); err != nil {
 		t.Fatalf("签发的令牌应能通过代理校验: %v", err)
 	}
@@ -163,28 +169,47 @@ func TestTOTPLogin(t *testing.T) {
 	}
 }
 
-func TestPubkeyTOFU(t *testing.T) {
+func TestConnectChecksServerIdentity(t *testing.T) {
 	e := newEnv(t)
 	_, out := e.login("alice", "Alice-Pass-123", "")
 	tok := out["access_token"].(string)
-	fp1 := strings.Repeat("ab", 32)
-	fp2 := strings.Repeat("cd", 32)
-	var res map[string]string
-	path := "/api/v1/servers/" + e.srv.ID + "/pubkey"
-	if e.do("POST", path, tok, map[string]string{"fingerprint": fp1}, &res); res["status"] != "pinned" {
-		t.Fatalf("首次应记录: %v", res)
+	path := "/api/v1/servers/" + e.srv.ID + "/connect"
+	var res map[string]any
+
+	if st := e.do("POST", path, tok, nil, &res); st != 200 {
+		t.Fatalf("首次连接应成功并记录指纹: %d %v", st, res)
 	}
-	if e.do("POST", path, tok, map[string]string{"fingerprint": fp1}, &res); res["status"] != "match" {
-		t.Fatalf("再次应一致: %v", res)
+	if got := e.c.Store.Snapshot().ServerByID(e.srv.ID).PubKeyFingerprint; got != e.win.Fingerprint() {
+		t.Fatalf("应记录 Windows 的证书公钥指纹: %q", got)
 	}
-	if e.do("POST", path, tok, map[string]string{"fingerprint": fp2}, &res); res["status"] != "mismatch" {
-		t.Fatalf("不同指纹应不一致: %v", res)
+	if st := e.do("POST", path, tok, nil, &res); st != 200 {
+		t.Fatalf("指纹一致应成功: %d %v", st, res)
 	}
-	if st := e.do("POST", path, tok, map[string]string{"fingerprint": "xyz"}, nil); st != 400 {
-		t.Fatalf("格式错误应返回 400, got %d", st)
+
+	e.win.RotateCert(t)
+	res = nil
+	if st := e.do("POST", path, tok, nil, &res); st != 409 || res["error"] != "pubkey_mismatch" {
+		t.Fatalf("证书变了应拒绝: %d %v", st, res)
 	}
-	if got := e.c.Store.Snapshot().ServerByID(e.srv.ID).PubKeyFingerprint; got != fp1 {
-		t.Fatalf("记录的指纹不应被覆盖: %s", got)
+	if res["token"] != nil {
+		t.Fatal("拒绝时不应返回令牌")
+	}
+
+	e.c.SetServerPubkey(e.srv.ID, "")
+	e.win.SetNegotiation(true, false, proxy.ProtocolSSL)
+	res = nil
+	if st := e.do("POST", path, tok, nil, &res); st != 409 || res["error"] != "nla_required" {
+		t.Fatalf("没有 NLA 应拒绝: %d %v", st, res)
+	}
+
+	e.c.UpdateServer(e.srv.ID, e.srv.Name, e.srv.Group, "127.0.0.1:1", "")
+	res = nil
+	if st := e.do("POST", path, tok, nil, &res); st != 502 || res["error"] != "server_unreachable" {
+		t.Fatalf("连不上应返回 502: %d %v", st, res)
+	}
+	// 旧的客户端上报接口已经去掉
+	if st := e.do("POST", "/api/v1/servers/"+e.srv.ID+"/pubkey", tok, map[string]string{"fingerprint": strings.Repeat("ab", 32)}, nil); st != 404 && st != 405 {
+		t.Fatalf("客户端上报指纹的接口应已去掉, got %d", st)
 	}
 }
 

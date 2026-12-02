@@ -15,6 +15,7 @@
         public const int SendFailed = 772;           // 0x304
         public const int TimeoutOccurred = 1796;     // 0x704
 
+        public const int CredentialsNotRecognized = 519; // 0x207 NLA 不接受这个账号（例如只有用户名、没有域）
         public const int LogonFailure = 2055;        // 0x807 用户名或密码错误
         public const int NoSuchUser = 2567;          // 0xA07
         public const int AccountDisabled = 2823;     // 0xB07
@@ -60,7 +61,9 @@
                 case DelegationPolicy:
                 case PolicyNtlmOnly:
                 case FreshCredRequired:
-                    return "本机的凭据委派策略不允许自动填写密码。请让管理员在这台电脑上导入 tools\\allow-credential-delegation.reg，或给 Windows 服务器配置受信任的证书。";
+                    return "本机的凭据委派策略不允许自动填写密码。请让管理员在这台电脑上导入 tools\\allow-credential-delegation.reg（只放行云栈的本机转发端口 127.0.0.1）。";
+                case CredentialsNotRecognized:
+                    return "Windows 不接受这个账号的格式（身份验证错误）。请联系管理员在控制台把账号写成\"计算机名\\用户名\"（本地账号）或\"域名\\用户名\"（域账号）。";
                 case SocketConnectFailed: return "无法连接云栈代理，请检查网络，或联系管理员确认代理端口已开放。";
                 default: return null;
             }

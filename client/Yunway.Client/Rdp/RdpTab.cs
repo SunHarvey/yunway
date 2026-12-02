@@ -21,7 +21,8 @@ namespace Yunway.Client.Rdp
 
     /// <summary>
     /// 一个标签页里的远程桌面：封装微软远程桌面控件（mstscax.dll），
-    /// 负责领令牌、自动填密码、密码错误时重新同步、网络中断后自动重连、公钥指纹比对、跟随窗口调整分辨率。
+    /// 负责领令牌、经本机 TLS 转发连接 Gate、自动填密码、密码错误时重新同步、网络中断后自动重连、跟随窗口调整分辨率。
+    /// Windows 的身份由 Gate 核对（领令牌前 Gate 自己连一次 Windows 比对证书公钥，并要求网络级身份验证）。
     /// </summary>
     public sealed class RdpTab : UserControl
     {
@@ -33,6 +34,7 @@ namespace Yunway.Client.Rdp
         private const int PerfEnableDesktopComposition = 0x100;
 
         private const int MaxAutoReconnect = 5;
+        private const int ForwarderTimeoutMs = 15000;
 
         private readonly ServerItem _server;
         private readonly ApiClient _api;
@@ -44,6 +46,7 @@ namespace Yunway.Client.Rdp
         private readonly Label _statusLabel;
         private readonly Button _connectButton;
         private readonly Timer _resizeTimer;
+        private TlsForwarder _forwarder;
 
         private bool _userDisconnect;     // 本地主动断开（关闭标签、闲置断开），不自动重连
         private bool _loginComplete;      // 本次连接已经登录成功
@@ -51,7 +54,6 @@ namespace Yunway.Client.Rdp
         private bool _connectInFlight;
         private int _reconnectAttempts;
         private bool _autoReconnecting;   // 正处在网络中断后的自动重连过程中（直到重新登录成功或放弃）
-        private bool _pubkeyRejected;
         private bool _disposed;
         private Size _lastSessionSize;
 
@@ -89,7 +91,6 @@ namespace Yunway.Client.Rdp
             _rdp.OnDisconnected += Rdp_OnDisconnected;
             _rdp.OnLogonError += Rdp_OnLogonError;
             _rdp.OnFatalError += Rdp_OnFatalError;
-            _rdp.OnReceivedTSPublicKey += Rdp_OnReceivedTSPublicKey;
 
             // 没有连上时显示在远程桌面上方的状态面板
             _overlay = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(32, 33, 36) };
@@ -149,7 +150,6 @@ namespace Yunway.Client.Rdp
             if (_disposed || _connectInFlight || RdpConnected) return;
             _connectInFlight = true;
             _userDisconnect = false;
-            _pubkeyRejected = false;
             IdleDisconnected = false;
             SetState(RdpState.Connecting, "正在获取连接授权…");
             try
@@ -157,10 +157,28 @@ namespace Yunway.Client.Rdp
                 var cred = await _sync.GetCredentialAsync(_server.Id, forceCredRefresh);
                 var conn = await _api.ConnectAsync(_server.Id);
                 if (_disposed || _userDisconnect) return;
-                Configure(cred, conn);
+                CloseForwarder();
+                SetState(RdpState.Connecting, "正在和 Gate 建立加密连接…");
+                var fwd = await TlsForwarder.StartAsync(conn.Host, conn.Port, conn.TlsSha256, ForwarderTimeoutMs);
+                if (_disposed || _userDisconnect)
+                {
+                    fwd.Dispose();
+                    return;
+                }
+                _forwarder = fwd;
+                Configure(cred, conn, fwd.LocalPort);
                 SetState(RdpState.Connecting, "正在连接 " + _server.Name + "…");
-                Log.Write("连接 " + _server.Name + " 经 " + conn.Host + ":" + conn.Port + "，Windows 账号 " + cred.Username);
+                Log.Write("连接 " + _server.Name + " 经 " + conn.Host + ":" + conn.Port + "（TLS，本机端口 " + fwd.LocalPort +
+                    "），Windows 账号 " + cred.Username);
                 _rdp.Connect();
+            }
+            catch (TlsForwarderException ex)
+            {
+                Log.Write("连接 " + _server.Name + " 失败（加密通道）: " + ex.Message + (ex.InnerException == null ? "" : " / " + ex.InnerException.Message));
+                if (ex.NetworkError && _autoReconnecting && ScheduleReconnect())
+                    return;
+                _autoReconnecting = false;
+                SetState(RdpState.Error, ex.Message);
             }
             catch (ApiException ex)
             {
@@ -191,16 +209,14 @@ namespace Yunway.Client.Rdp
             }
         }
 
-        private void Configure(StoredCredential cred, ConnectResponse conn)
+        private void Configure(StoredCredential cred, ConnectResponse conn, int localPort)
         {
             if (!_rdp.Created) _rdp.CreateControl();
 
-            var current = _sync.Find(_server.Id) ?? _server;
-            bool pinning = _sync.PubkeyPolicy == "tofu";
-
-            _rdp.Server = conn.Host;
+            // 控件连本机转发端口，转发程序用 TLS 连 Gate（conn.Host:conn.Port）。
+            _rdp.Server = "127.0.0.1";
             string domain, user;
-            SplitUser(cred.Username, out domain, out user);
+            WindowsAccount.Split(cred.Username, out domain, out user);
             _rdp.UserName = user;
             _rdp.Domain = domain;
 
@@ -214,7 +230,7 @@ namespace Yunway.Client.Rdp
             _rdp.FullScreenTitle = "云栈 - " + _server.Name;
 
             var adv = _rdp.AdvancedSettings9;
-            adv.RDPPort = conn.Port;
+            adv.RDPPort = localPort;
             // 云栈令牌放在 loadbalanceinfo 里，Gate 据此把连接转到对应的 Windows。
             adv.LoadBalanceInfo = LoadBalanceInfo.Encode(conn.Token);
             // 令牌只能用一次，控件自带的自动重连会重复使用旧令牌，所以关闭，由云栈自己领新令牌重连。
@@ -230,10 +246,9 @@ namespace Yunway.Client.Rdp
             // 自动检测网络状况（RDP 8 及以上）
             adv.BandwidthDetection = true;
             adv.NetworkConnectionType = 7;
-            // 开启公钥比对时由云栈校验服务器身份（OnReceivedTSPublicKey），不再弹出证书警告；
-            // 否则使用 Windows 默认行为：证书无法验证时提示用户。
-            adv.NotifyTSPublicKey = pinning;
-            adv.AuthenticationLevel = pinning ? 0u : 2u;
+            // Windows 一般用自签名证书，控件自己的证书检查只会弹出使用者无法判断的警告，所以不弹；
+            // 服务器身份由 Gate 核对（证书公钥指纹 + 必须使用网络级身份验证，CredSSP 会把登录和证书公钥绑定）。
+            adv.AuthenticationLevel = 0;
 
             var ocx = _rdp.GetOcx();
             ((IMsTscNonScriptable)ocx).ClearTextPassword = cred.Password;
@@ -246,20 +261,13 @@ namespace Yunway.Client.Rdp
                 ns.AllowPromptingForCredentials = false;
                 ns.AllowCredentialSaving = false;
             }
-            if (!pinning && string.IsNullOrEmpty(current.PubkeyFingerprint))
-                Log.Write("服务器 " + _server.Name + " 未开启公钥比对");
         }
 
-        private static void SplitUser(string full, out string domain, out string user)
+        private void CloseForwarder()
         {
-            domain = "";
-            user = full ?? "";
-            int i = user.IndexOf('\\');
-            if (i > 0)
-            {
-                domain = user.Substring(0, i);
-                user = user.Substring(i + 1);
-            }
+            var f = _forwarder;
+            _forwarder = null;
+            if (f != null) f.Dispose();
         }
 
         private Size DesktopSize()
@@ -340,56 +348,15 @@ namespace Yunway.Client.Rdp
             SetState(RdpState.Error, "远程桌面控件发生错误（代码 " + e.errorCode + "），请关闭标签后重试。");
         }
 
-        /// <summary>收到服务器公钥时触发（NotifyTSPublicKey 开启时）。返回 true 继续登录，false 中断连接。</summary>
-        private bool Rdp_OnReceivedTSPublicKey(object sender, IMsTscAxEvents_OnReceivedTSPublicKeyEvent e)
-        {
-            var fp = PublicKeyFingerprint.Compute(e.publicKey);
-            var current = _sync.Find(_server.Id) ?? _server;
-            var expected = current.PubkeyFingerprint;
-            if (!string.IsNullOrEmpty(expected))
-            {
-                bool ok = string.Equals(fp, expected, StringComparison.OrdinalIgnoreCase);
-                if (!ok)
-                {
-                    _pubkeyRejected = true;
-                    Log.Write(_server.Name + " 公钥指纹不一致: 收到 " + fp + "，应为 " + expected);
-                    ReportFingerprint(fp); // 让 Gate 记审计并告警
-                }
-                return ok;
-            }
-            // 还没有记录：首次信任，本次继续连接，同时上报 Gate 记录下来。
-            ReportFingerprint(fp);
-            return true;
-        }
-
-        private async void ReportFingerprint(string fp)
-        {
-            try
-            {
-                var r = await _api.ReportPubkeyAsync(_server.Id, fp);
-                if (r.Status == "pinned" || r.Status == "match")
-                {
-                    _sync.SetFingerprint(_server.Id, fp);
-                }
-                else if (r.Status == "mismatch" && !_pubkeyRejected)
-                {
-                    // 另一台电脑已经记录了不同的指纹：中断本次连接。
-                    _pubkeyRejected = true;
-                    if (RdpConnected) _rdp.Disconnect();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Write("上报公钥指纹失败: " + ex.Message);
-            }
-        }
-
         private void Rdp_OnDisconnected(object sender, IMsTscAxEvents_OnDisconnectedEvent e)
         {
             int reason = e.discReason;
             bool wasLoggedIn = _loginComplete;
             _loginComplete = false;
-            Log.Write(_server.Name + " 断开，原因 " + reason + (wasLoggedIn ? "（已登录）" : "（未登录）"));
+            string gateError = _forwarder == null ? null : _forwarder.GateError;
+            CloseForwarder();
+            Log.Write(_server.Name + " 断开，原因 " + reason + (wasLoggedIn ? "（已登录）" : "（未登录）") +
+                (gateError == null ? "" : "，加密通道：" + gateError));
             if (_disposed) return;
 
             if (_userDisconnect)
@@ -397,12 +364,6 @@ namespace Yunway.Client.Rdp
                 SetState(RdpState.Disconnected, IdleDisconnected
                     ? "闲置时已自动断开，点击\"连接\"即可回到原来的桌面。"
                     : "已断开。");
-                return;
-            }
-            if (_pubkeyRejected)
-            {
-                SetState(RdpState.Error, "服务器的身份与之前记录的不一致，已中断连接。\n" +
-                    "如果这台服务器重装过系统或更换过证书，请联系管理员在控制台重置公钥指纹；否则可能存在安全风险。");
                 return;
             }
             if (reason == DisconnectReasons.LogonFailure && !_credRetried)
@@ -439,8 +400,9 @@ namespace Yunway.Client.Rdp
                 }
                 catch (Exception)
                 {
-                    msg = "连接已断开。";
+                    msg = null;
                 }
+                if (string.IsNullOrWhiteSpace(msg)) msg = "连接已断开。"; // 有些原因码控件自己也没有说明
             }
             SetState(RdpState.Error, msg + "\n（错误代码 " + reason + "）");
         }
@@ -533,6 +495,7 @@ namespace Yunway.Client.Rdp
                 }
                 catch (Exception) { }
                 try { _rdp.Dispose(); } catch (Exception) { }
+                CloseForwarder();
             }
             base.Dispose(disposing);
         }

@@ -96,12 +96,6 @@ namespace Yunway.Client.Services
             return SendAsync<ConnectResponse>(HttpMethod.Post, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/connect", null, true);
         }
 
-        public Task<PubkeyResponse> ReportPubkeyAsync(string serverId, string fingerprint)
-        {
-            return SendAsync<PubkeyResponse>(HttpMethod.Post, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/pubkey",
-                new PubkeyRequest { Fingerprint = fingerprint }, true);
-        }
-
         public async Task LogoutAsync()
         {
             try
@@ -171,7 +165,6 @@ namespace Yunway.Client.Services
         private static string SerializeBody(object body)
         {
             if (body is LoginRequest) return Json.Serialize((LoginRequest)body);
-            if (body is PubkeyRequest) return Json.Serialize((PubkeyRequest)body);
             throw new ArgumentException("不支持的请求类型");
         }
 

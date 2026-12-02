@@ -13,7 +13,10 @@
     "public_port": 13389,
     "first_packet_timeout": "10s",
     "dial_timeout": "5s",
-    "skip_client_ip_check": false
+    "skip_client_ip_check": false,
+    "tls_cert": "",
+    "tls_key": "",
+    "allow_plain_rdp": false
   },
   "admin": {
     "enabled": true,
@@ -27,7 +30,8 @@
     "admin_session_ttl": "2h0m0s",
     "login_max_failures": 5,
     "login_lockout": "15m0s",
-    "pubkey_policy": "tofu"
+    "pubkey_policy": "tofu",
+    "require_nla": true
   },
   "alert": {
     "webhook_url": "",

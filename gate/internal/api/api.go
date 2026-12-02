@@ -7,8 +7,7 @@
 //	GET  /api/v1/me                        当前用户
 //	GET  /api/v1/servers                   有权限的服务器列表
 //	GET  /api/v1/servers/{id}/credential   取 Windows 账号密码
-//	POST /api/v1/servers/{id}/connect      领连接令牌
-//	POST /api/v1/servers/{id}/pubkey       上报/比对服务器公钥指纹
+//	POST /api/v1/servers/{id}/connect      领连接令牌（Gate 先核对 Windows 的证书公钥）
 //	GET  /api/v1/version                   客户端最新版本（不需要登录）
 //
 // 改密代理接口（请求头带 Authorization: Agent <改密代理密钥>）：
@@ -23,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -49,7 +47,6 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/servers", a.auth(a.servers))
 	mux.Handle("GET /api/v1/servers/{id}/credential", a.auth(a.credential))
 	mux.Handle("POST /api/v1/servers/{id}/connect", a.auth(a.connect))
-	mux.Handle("POST /api/v1/servers/{id}/pubkey", a.auth(a.pubkey))
 
 	mux.Handle("GET /agent/v1/tasks", a.agentAuth(a.agentTasks))
 	mux.Handle("POST /agent/v1/tasks/{id}/result", a.agentAuth(a.agentResult))
@@ -201,26 +198,22 @@ type serverItem struct {
 	HasCredential     bool   `json:"has_credential"`
 	CredentialVersion int    `json:"credential_version"`
 	// CredentialID 让客户端区分"版本号相同但换了一条凭据"的情况（例如从默认账号切换到专用账号）。
-	CredentialID      string `json:"credential_id"`
-	PubkeyFingerprint string `json:"pubkey_fingerprint"`
+	CredentialID string `json:"credential_id"`
 }
 
 type serversResp struct {
-	Servers      []serverItem `json:"servers"`
-	PubkeyPolicy string       `json:"pubkey_policy"`
-	Client       versionResp  `json:"client"`
+	Servers []serverItem `json:"servers"`
+	Client  versionResp  `json:"client"`
 }
 
 func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	st := a.c.Store.Snapshot()
 	resp := serversResp{
-		Servers:      []serverItem{},
-		PubkeyPolicy: a.c.Cfg.Security.PubkeyPolicy,
-		Client:       versionResp{LatestVersion: a.c.Cfg.Client.LatestVersion, DownloadURL: a.c.Cfg.Client.DownloadURL},
+		Servers: []serverItem{},
+		Client:  versionResp{LatestVersion: a.c.Cfg.Client.LatestVersion, DownloadURL: a.c.Cfg.Client.DownloadURL},
 	}
 	for _, s := range st.GrantedServers(cu.user.ID) {
-		it := serverItem{ID: s.ID, Name: s.Name, Group: s.Group, Description: s.Description,
-			PubkeyFingerprint: s.PubKeyFingerprint}
+		it := serverItem{ID: s.ID, Name: s.Name, Group: s.Group, Description: s.Description}
 		if cr := st.CredentialFor(s.ID, cu.user.ID); cr != nil {
 			it.HasCredential, it.CredentialVersion, it.CredentialID = true, cr.Version, cr.ID
 		}
@@ -274,6 +267,8 @@ type connectResp struct {
 	Port      int    `json:"port"`
 	Token     string `json:"token"`
 	ExpiresIn int    `json:"expires_in"`
+	// TLSSHA256 是代理端口外层 TLS 证书的 SHA-256 指纹。客户端用 TLS 连代理，并且只接受这张证书。
+	TLSSHA256 string `json:"tls_sha256"`
 }
 
 func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
@@ -284,6 +279,31 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	if left := a.c.ReconnectBlocked(cu.user.ID, s.ID); left > 0 {
 		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf(
 			"管理员已断开你与 %s 的连接，请 %d 分钟后再试，或联系管理员。", s.Name, int(left.Minutes())+1))
+		return
+	}
+	tlsFP, err := a.c.ProxyCert.Fingerprint()
+	if err != nil {
+		a.c.Log.Error("读取代理证书失败", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal", "Gate 的代理证书不可用，请联系管理员")
+		return
+	}
+	who := core.AuditEntry{UserID: cu.user.ID, Username: cu.user.Username, IP: cu.ip}
+	if _, err := a.c.CheckServerIdentity(r.Context(), s.ID, who); err != nil {
+		switch {
+		case errors.Is(err, core.ErrServerUnreachable):
+			writeErr(w, http.StatusBadGateway, "server_unreachable", fmt.Sprintf(
+				"Gate 连不上服务器 %s（可能关机、网络不通或远程桌面没有开启），请稍后再试或联系管理员。", s.Name))
+		case errors.Is(err, core.ErrNLANotEnabled):
+			writeErr(w, http.StatusConflict, "nla_required", fmt.Sprintf(
+				"服务器 %s 没有开启网络级身份验证（NLA），为了安全已拒绝连接。请联系管理员在这台 Windows 上开启 NLA。", s.Name))
+		case errors.Is(err, core.ErrPubkeyMismatch):
+			writeErr(w, http.StatusConflict, "pubkey_mismatch", fmt.Sprintf(
+				"服务器 %s 的证书和以前记录的不一致，可能有人冒充这台服务器，已拒绝连接并通知管理员。"+
+					"如果这台服务器刚重装过系统或换了证书，请联系管理员核对后重置指纹。", s.Name))
+		default:
+			a.c.Log.Error("核对服务器身份失败", "server", s.Name, "err", err)
+			writeErr(w, http.StatusInternalServerError, "internal", "核对服务器身份失败，请联系管理员")
+		}
 		return
 	}
 	bindIP := cu.ip
@@ -302,81 +322,9 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		Port:      a.c.Cfg.Proxy.PublicPort,
 		Token:     tok,
 		ExpiresIn: int(a.c.Cfg.Security.ConnTokenTTL.Duration.Seconds()),
+		TLSSHA256: tlsFP,
 	})
 }
-
-type pubkeyReq struct {
-	Fingerprint string `json:"fingerprint"`
-}
-
-type pubkeyResp struct {
-	// Status: pinned 首次记录；match 一致；mismatch 不一致（客户端应中断连接）；disabled 未开启比对。
-	Status   string `json:"status"`
-	Expected string `json:"expected,omitempty"`
-}
-
-var fpRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-func (a *API) pubkey(w http.ResponseWriter, r *http.Request, cu ctxUser) {
-	_, s, ok := a.grantedServer(w, r, cu)
-	if !ok {
-		return
-	}
-	var req pubkeyReq
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	fp := strings.ToLower(strings.TrimSpace(req.Fingerprint))
-	if !fpRe.MatchString(fp) {
-		writeErr(w, http.StatusBadRequest, "bad_request", "指纹应为 64 位十六进制 SHA-256")
-		return
-	}
-	if a.c.Cfg.Security.PubkeyPolicy != "tofu" {
-		writeJSON(w, http.StatusOK, pubkeyResp{Status: "disabled"})
-		return
-	}
-	status := ""
-	expected := ""
-	err := a.c.Store.Update(func(st *store.State) error {
-		srv := st.ServerByID(s.ID)
-		if srv == nil {
-			return core.ErrServerUnknown
-		}
-		switch {
-		case srv.PubKeyFingerprint == "":
-			now := a.c.Now()
-			srv.PubKeyFingerprint, srv.PubKeyPinnedAt = fp, &now
-			status = "pinned"
-		case srv.PubKeyFingerprint == fp:
-			status = "match"
-			return errUnchanged
-		default:
-			status, expected = "mismatch", srv.PubKeyFingerprint
-			return errUnchanged
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, errUnchanged) {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	switch status {
-	case "pinned":
-		a.c.Record(core.AuditEntry{Action: "pubkey.pin", OK: true, UserID: cu.user.ID, Username: cu.user.Username,
-			ServerID: s.ID, ServerName: s.Name, IP: cu.ip, Detail: fp})
-	case "mismatch":
-		a.c.Record(core.AuditEntry{Action: "pubkey.mismatch", UserID: cu.user.ID, Username: cu.user.Username,
-			ServerID: s.ID, ServerName: s.Name, IP: cu.ip, Detail: "收到 " + fp + "，应为 " + expected})
-		a.c.Alert.Send(fmt.Sprintf("【云栈告警】服务器 %s 的公钥指纹与记录不一致（用户 %s，IP %s）。"+
-			"如果这台服务器重装过系统或更换了证书，请在控制台重置指纹；否则可能存在中间人攻击。",
-			s.Name, cu.user.Username, cu.ip))
-	}
-	writeJSON(w, http.StatusOK, pubkeyResp{Status: status, Expected: expected})
-}
-
-// errUnchanged 用于在 Store.Update 中表示"不需要保存"。
-var errUnchanged = errors.New("unchanged")
 
 // ---------- 改密代理 ----------
 

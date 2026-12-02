@@ -1,8 +1,8 @@
 ﻿# 后台联调：用客户端真实的 RdpTab（真实的远程桌面控件）经本机 Gate 连接一台真实的 Windows，自动验证：
-#   1. 不输入密码直接登录，首次连接时 Gate 记录公钥指纹
-#   2. 再次连接比对指纹，回到原来的 Windows 会话
+#   1. 首次连接：Gate 自己连 Windows 取证书、记录公钥指纹（和本机证书核对），客户端经本机 TLS 转发、不输入密码直接登录
+#   2. 再次连接：Gate 比对指纹一致，回到原来的 Windows 会话
 #   3. 本机保存的密码过期：自动重新同步后登录
-#   4. 公钥指纹不一致：中断连接
+#   4. 证书指纹和记录的不一致：Gate 拒绝发令牌并告警，客户端不连接
 #   5. 网络中断（Gate 意外退出几秒）：自动领新令牌重连，回到原来的会话
 #   6. 管理员强制断开：客户端提示"管理员已断开"，10 分钟内不能重连
 # 目标 Windows 可以就是运行测试的这台电脑（经 SSH 在后台运行，不占用桌面），也可以是另一台。
@@ -143,8 +143,12 @@ $bin = Join-Path $Dir 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
 foreach ($f in 'Yunway.exe', 'AxInterop.MSTSCLib.dll', 'Interop.MSTSCLib.dll') { Copy-Item -Force (Join-Path $ClientBin $f) $bin }
 $testExe = Join-Path $bin 'rdp-integration.exe'
-& $csc /nologo /target:exe "/out:$testExe" "/r:$bin\Yunway.exe" "/r:$bin\AxInterop.MSTSCLib.dll" "/r:$bin\Interop.MSTSCLib.dll" `
-    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Net.Http.dll /r:System.Security.dll (Join-Path $PSScriptRoot 'rdp-integration.cs')
+# 用客户端的程序清单（通用控件 6.0 等），和 Yunway.exe 的运行环境一致；UI 自动化用来关掉控件弹出的提示框
+$manifest = Join-Path $PSScriptRoot '..\..\Yunway.Client\app.manifest'
+$wpf = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'WPF'
+& $csc /nologo /target:exe "/out:$testExe" "/win32manifest:$manifest" "/r:$bin\Yunway.exe" "/r:$bin\AxInterop.MSTSCLib.dll" "/r:$bin\Interop.MSTSCLib.dll" `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Net.Http.dll /r:System.Security.dll `
+    "/r:$wpf\UIAutomationClient.dll" "/r:$wpf\UIAutomationTypes.dll" "/r:$wpf\WindowsBase.dll" (Join-Path $PSScriptRoot 'rdp-integration.cs')
 if ($LASTEXITCODE -ne 0) { throw '测试程序编译失败' }
 
 $gateOut = Join-Path $Dir 'gate.out'
@@ -165,9 +169,18 @@ try {
     Get-Process yunway-gate -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $gateExe } | Stop-Process -Force
 }
 
-'== Gate 日志（会话、拒绝、错误）'
-Get-Content $gateErr, $gateOut, (Join-Path $Dir 'gate-restart.log') -Encoding UTF8 -ErrorAction SilentlyContinue |
-    Where-Object { $_ -match '会话|拒绝|失败|错误|level=(WARN|ERROR)' } | ForEach-Object { "  $_" }
+$gateLog = Get-Content $gateErr, $gateOut, (Join-Path $Dir 'gate-restart.log') -Encoding UTF8 -ErrorAction SilentlyContinue
+'== Gate 日志（会话、拒绝、证书、告警、错误）'
+$gateLog | Where-Object { $_ -match '会话|拒绝|失败|错误|证书|指纹|告警|level=(WARN|ERROR)' } | ForEach-Object { "  $_" }
+'== Gate 日志检查'
+$starts = @($gateLog | Where-Object { $_ -match '会话开始' })
+$plain = @($starts | Where-Object { $_ -notmatch 'tls=true' })
+if ($starts.Count -gt 0 -and $plain.Count -eq 0) {
+    "  通过  Gate 记录的 $($starts.Count) 个会话都经过外层 TLS（tls=true）"
+} else {
+    "  失败  会话 $($starts.Count) 个，其中没有外层 TLS 的 $($plain.Count) 个"
+    $rc = 1
+}
 '== Windows 会话'
 cmd /c 'query session 2>&1' | ForEach-Object { "  $_" }
 if ($rc -eq 0) { '全部通过'; exit 0 } else { '有失败项，见上面的输出'; exit 1 }

@@ -18,7 +18,7 @@ internal static class RdpTest
         var sync = new SyncService(api, store);
         var list = sync.RefreshAsync().GetAwaiter().GetResult();
         var srv = list[0];
-        Console.WriteLine("服务器: " + srv.Name + "，公钥策略 " + sync.PubkeyPolicy);
+        Console.WriteLine("服务器: " + srv.Name);
 
         int exit = 1;
         var form = new Form { Width = 1280, Height = 800, ShowInTaskbar = false, Text = "rdptest" };

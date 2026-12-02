@@ -24,7 +24,6 @@ namespace Yunway.Client.Services
             _store = store;
         }
 
-        public string PubkeyPolicy { get; private set; }
         public VersionInfo ClientVersion { get; private set; }
         public DateTime LastSync { get; private set; }
 
@@ -48,29 +47,18 @@ namespace Yunway.Client.Services
             {
                 _servers = map;
             }
-            PubkeyPolicy = resp.PubkeyPolicy;
             ClientVersion = resp.Client;
             LastSync = DateTime.Now;
             return list;
         }
 
-        /// <summary>取服务器的最新信息（例如刚记录的公钥指纹）。</summary>
+        /// <summary>取服务器的最新信息。</summary>
         public ServerItem Find(string serverId)
         {
             lock (_lock)
             {
                 ServerItem s;
                 return _servers.TryGetValue(serverId, out s) ? s : null;
-            }
-        }
-
-        /// <summary>更新本地记录的服务器公钥指纹（首次连接记录后调用）。</summary>
-        public void SetFingerprint(string serverId, string fingerprint)
-        {
-            lock (_lock)
-            {
-                ServerItem s;
-                if (_servers.TryGetValue(serverId, out s)) s.PubkeyFingerprint = fingerprint;
             }
         }
 

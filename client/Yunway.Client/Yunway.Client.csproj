@@ -81,6 +81,7 @@
     <Compile Include="Services\Log.cs" />
     <Compile Include="Rdp\LoadBalanceInfo.cs" />
     <Compile Include="Rdp\DisconnectReasons.cs" />
+    <Compile Include="Rdp\TlsForwarder.cs" />
     <Compile Include="Rdp\RdpTab.cs">
       <SubType>UserControl</SubType>
     </Compile>

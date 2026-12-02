@@ -13,7 +13,7 @@ namespace Yunway.Check
 {
     /// <summary>
     /// 用客户端自己的代码（ApiClient、SyncService、CredentialStore、LoadBalanceInfo）连本机 Gate 走一遍：
-    /// 登录 → 同步列表 → 取账号 → 领令牌 → 经代理连接 → 公钥指纹 → 改密后同步 → 登录失效。
+    /// 登录 → 同步列表 → 取账号 → 领令牌 → 经本机 TLS 转发连代理 → 改密后同步 → 登录失效。
     /// 用法: ApiHarness &lt;gate_url&gt; &lt;用户名&gt; &lt;密码&gt; &lt;假 Windows 端口&gt; &lt;yunway-gate 路径&gt;
     /// （Gate 里需要已有这个用户、一台授权给他且配置了账号的服务器，地址指向假 Windows 端口；check.sh 会准备好。）
     /// </summary>
@@ -61,6 +61,18 @@ namespace Yunway.Check
             Check(Encoding.Unicode.GetBytes(LoadBalanceInfo.Encode("yw1.abc")).SequenceEqual(Encoding.ASCII.GetBytes("yw1.abc \r\n")) &&
                   Encoding.Unicode.GetBytes(LoadBalanceInfo.Encode("yw1.ab")).SequenceEqual(Encoding.ASCII.GetBytes("yw1.ab\r\n")),
                 "令牌编码：奇数长度补空格，以 \\r\\n 结尾");
+            string dom, usr;
+            WindowsAccount.Split("Administrator", out dom, out usr);
+            bool acc1 = dom == "." && usr == "Administrator";
+            WindowsAccount.Split(@"CORP\alice", out dom, out usr);
+            bool acc2 = dom == "CORP" && usr == "alice";
+            WindowsAccount.Split(@".\admin", out dom, out usr);
+            bool acc3 = dom == "." && usr == "admin";
+            WindowsAccount.Split("alice@corp.example.com", out dom, out usr);
+            bool acc4 = dom == "" && usr == "alice@corp.example.com";
+            Check(acc1 && acc2 && acc3 && acc4, "Windows 账号拆分：只写用户名时按本地账号（域为 .），域\\用户、UPN 原样");
+            Check(TlsForwarder.Sha256Hex(Encoding.ASCII.GetBytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "证书指纹按 SHA-256 小写十六进制计算");
             var s0 = Json.Deserialize<AppSettings>("{\"gate_url\":\"https://g\"}");
             Check(s0.GateUrl == "https://g" && s0.IdleLockMinutes == 15 && s0.BackgroundDisconnectMinutes == 10 &&
                   s0.AutoReconnect && s0.ReduceVisualEffects, "旧设置文件缺少的字段取默认值");
@@ -81,7 +93,6 @@ namespace Yunway.Check
             var list = await sync.RefreshAsync();
             Check(list.Count == 1 && list[0].HasCredential && list[0].CredentialVersion >= 1 && !string.IsNullOrEmpty(list[0].CredentialId),
                 "服务器列表：" + string.Join("，", list.Select(s => s.Name + "（" + s.Group + "，密码版本 " + s.CredentialVersion + "）")));
-            Check(sync.PubkeyPolicy == "tofu", "公钥比对策略：" + sync.PubkeyPolicy);
             // check.sh 的配置没有写 client.latest_version，Gate 返回空字符串，客户端不应提示更新。
             Check(sync.ClientVersion != null && !AppInfo.IsNewer(sync.ClientVersion.LatestVersion, "0.1.0"), "没有配置新版本时不提示更新");
             var srv = list[0];
@@ -97,53 +108,84 @@ namespace Yunway.Check
             try
             {
                 var conn = await api.ConnectAsync(srv.Id);
-                Check(conn.Token.StartsWith("yw1.") && conn.Port > 0 && conn.ExpiresIn > 0,
-                    "领到令牌：代理 " + conn.Host + ":" + conn.Port + "，" + conn.ExpiresIn + " 秒有效");
+                Check(conn.Token.StartsWith("yw1.") && conn.Port > 0 && conn.ExpiresIn > 0 && (conn.TlsSha256 ?? "").Length == 64,
+                    "领到令牌：代理 " + conn.Host + ":" + conn.Port + "，" + conn.ExpiresIn + " 秒有效，代理证书指纹 " + Short(conn.TlsSha256));
                 // 远程桌面控件把 LoadBalanceInfo 字符串的原始字节写进 X.224 连接请求，这里按同样的字节构造。
                 var pkt = BuildConnectionRequest(Encoding.Unicode.GetBytes(LoadBalanceInfo.Encode(conn.Token)));
+                int localPort;
+                using (var fwd = await TlsForwarder.StartAsync(conn.Host, conn.Port, conn.TlsSha256, 5000))
                 using (var c = new TcpClient())
                 {
-                    await c.ConnectAsync(conn.Host, conn.Port);
-                    await c.GetStream().WriteAsync(pkt, 0, pkt.Length);
+                    localPort = fwd.LocalPort;
+                    Check(fwd.LocalPort > 0, "和 Gate 代理端口的 TLS 握手通过（证书指纹一致），本机转发端口 " + fwd.LocalPort);
+                    // 下面的 c 相当于远程桌面控件：连本机转发端口，发出带令牌的连接请求。
+                    await c.ConnectAsync(IPAddress.Loopback, fwd.LocalPort);
+                    var cs = c.GetStream();
+                    cs.ReadTimeout = 3000;
+                    await cs.WriteAsync(pkt, 0, pkt.Length);
                     var accept = listener.AcceptTcpClientAsync();
                     var done = await Task.WhenAny(accept, Task.Delay(3000));
-                    Check(done == accept, "Gate 认出客户端编码的令牌，转发到 Windows");
+                    Check(done == accept, "Gate 解开外层 TLS、认出客户端编码的令牌，转发到 Windows");
                     if (done == accept)
                     {
                         using (var w = accept.Result)
                         {
-                            var buf = new byte[pkt.Length];
                             var ws = w.GetStream();
                             ws.ReadTimeout = 3000;
-                            int n = 0;
-                            while (n < buf.Length)
-                            {
-                                int r = ws.Read(buf, n, buf.Length - n);
-                                if (r <= 0) break;
-                                n += r;
-                            }
-                            Check(n == buf.Length && buf.SequenceEqual(pkt), "Windows 收到的第一个包与客户端发出的一致（" + pkt.Length + " 字节）");
+                            var first = ReadExactly(ws, pkt.Length);
+                            Check(first != null && first.SequenceEqual(pkt), "Windows 收到的第一个包与客户端发出的一致（" + pkt.Length + " 字节）");
+                            // 假 Windows 回复"选用网络级身份验证"，Gate 检查后转给客户端
+                            var cc = BuildConnectionConfirm(0x2);
+                            ws.Write(cc, 0, cc.Length);
+                            var gotCc = ReadExactly(cs, cc.Length);
+                            Check(gotCc != null && gotCc.SequenceEqual(cc), "客户端经转发收到 Windows 的协商结果（NLA）");
+                            var msg = Encoding.ASCII.GetBytes("hello rdp");
+                            cs.Write(msg, 0, msg.Length);
+                            var up = ReadExactly(ws, msg.Length);
+                            if (up != null) ws.Write(up, 0, up.Length);
+                            var down = ReadExactly(cs, msg.Length);
+                            Check(up != null && down != null && down.SequenceEqual(msg), "之后的数据双向转发正常");
                         }
                     }
                 }
+                bool portClosed = false;
+                using (var probe = new TcpClient())
+                {
+                    try { await probe.ConnectAsync(IPAddress.Loopback, localPort); }
+                    catch (SocketException) { portClosed = true; }
+                }
+                Check(portClosed, "转发结束后本机端口已关闭，不能再连");
+
+                var conn2 = await api.ConnectAsync(srv.Id);
+                TlsForwarderException fe = null;
+                try
+                {
+                    using (await TlsForwarder.StartAsync(conn2.Host, conn2.Port, new string('0', 64), 5000)) { }
+                }
+                catch (TlsForwarderException e) { fe = e; }
+                Check(fe != null && fe.CertificateRejected && !fe.NetworkError,
+                    "Gate 证书指纹和接口给出的不一致时拒绝连接：" + (fe == null ? "没有报错" : fe.Message.Split('\n')[0]));
+
+                // 不加外层 TLS、直接用普通 RDP 连接代理（例如 mstsc），Gate 默认拒绝
+                var plain = BuildConnectionRequest(Encoding.Unicode.GetBytes(LoadBalanceInfo.Encode(conn2.Token)));
+                bool closed = false;
+                using (var c = new TcpClient())
+                {
+                    await c.ConnectAsync(conn2.Host, conn2.Port);
+                    var cs = c.GetStream();
+                    cs.ReadTimeout = 3000;
+                    await cs.WriteAsync(plain, 0, plain.Length);
+                    try { closed = cs.Read(new byte[1], 0, 1) <= 0; }
+                    catch (IOException) { closed = true; }
+                }
+                var stray = listener.AcceptTcpClientAsync();
+                bool forwarded = await Task.WhenAny(stray, Task.Delay(500)) == stray;
+                Check(closed && !forwarded, "不加外层 TLS 的普通 RDP 连接被 Gate 拒绝（proxy.allow_plain_rdp 默认关闭）");
             }
             finally
             {
                 listener.Stop();
             }
-
-            Console.WriteLine("[公钥指纹]");
-            var fp1 = PublicKeyFingerprint.Compute("server-public-key-1");
-            var fp2 = PublicKeyFingerprint.Compute("server-public-key-2");
-            Check(fp1.Length == 64 && fp1 == fp1.ToLowerInvariant() && fp1 != fp2, "指纹是 64 位小写十六进制");
-            var r1 = await api.ReportPubkeyAsync(srv.Id, fp1);
-            Check(r1.Status == "pinned", "首次上报：" + r1.Status);
-            var r2 = await api.ReportPubkeyAsync(srv.Id, fp1);
-            Check(r2.Status == "match", "再次上报相同指纹：" + r2.Status);
-            var r3 = await api.ReportPubkeyAsync(srv.Id, fp2);
-            Check(r3.Status == "mismatch" && r3.Expected == fp1, "上报不同指纹：" + r3.Status);
-            await sync.RefreshAsync();
-            Check(sync.Find(srv.Id) != null && sync.Find(srv.Id).PubkeyFingerprint == fp1, "服务器列表带上了记录的指纹");
 
             Console.WriteLine("[改密后同步]");
             var newPass = "Np-" + Guid.NewGuid().ToString("N").Substring(0, 16) + "a1";
@@ -163,6 +205,37 @@ namespace Yunway.Check
 
             Console.WriteLine(_fail == 0 ? "接口联调全部通过" : "接口联调有 " + _fail + " 项失败");
             return _fail == 0 ? 0 : 1;
+        }
+
+        /// <summary>X.224 Connection Confirm，带 RDP_NEG_RSP（selectedProtocol）。</summary>
+        private static byte[] BuildConnectionConfirm(int selected)
+        {
+            return new byte[] { 3, 0, 0, 19, 14, 0xD0, 0, 0, 0x12, 0x34, 0, 0x02, 0x00, 0x08, 0x00, (byte)selected, 0, 0, 0 };
+        }
+
+        private static byte[] ReadExactly(Stream s, int n)
+        {
+            var buf = new byte[n];
+            int got = 0;
+            try
+            {
+                while (got < n)
+                {
+                    int r = s.Read(buf, got, n - got);
+                    if (r <= 0) return null;
+                    got += r;
+                }
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+            return buf;
+        }
+
+        private static string Short(string s)
+        {
+            return string.IsNullOrEmpty(s) ? "（空）" : s.Substring(0, Math.Min(16, s.Length)) + "…";
         }
 
         /// <summary>构造 TPKT + X.224 连接请求：路由令牌后面跟 RDP_NEG_REQ，与 mstsc 发出的结构一致。</summary>

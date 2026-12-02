@@ -1,5 +1,4 @@
-﻿using System.Security.Cryptography;
-using System.Text;
+﻿using System.Text;
 
 namespace Yunway.Client.Rdp
 {
@@ -22,19 +21,26 @@ namespace Yunway.Client.Rdp
         }
     }
 
-    internal static class PublicKeyFingerprint
+    /// <summary>拆分控制台里保存的 Windows 账号。</summary>
+    internal static class WindowsAccount
     {
-        /// <summary>计算服务器公钥的 SHA-256 指纹（64 位小写十六进制）。所有客户端用同样的方法计算，结果一致。</summary>
-        public static string Compute(string publicKey)
+        /// <summary>
+        /// "域\用户" 拆成域和用户名；"用户@域"（UPN）整个作为用户名、域留空；
+        /// 只写了用户名（或写成 ".\用户"）时域为 "."，表示目标服务器上的本地账号。
+        /// 网络级别身份验证（NLA）不接受"有用户名、没有域"的账号，会报"没有识别提供给安全包的凭证"（断开原因 519）。
+        /// </summary>
+        public static void Split(string full, out string domain, out string user)
         {
-            var raw = Encoding.Unicode.GetBytes(publicKey ?? "");
-            using (var sha = SHA256.Create())
+            full = (full ?? "").Trim();
+            int i = full.IndexOf('\\');
+            if (i >= 0)
             {
-                var hash = sha.ComputeHash(raw);
-                var sb = new StringBuilder(64);
-                foreach (var b in hash) sb.Append(b.ToString("x2"));
-                return sb.ToString();
+                domain = i == 0 ? "." : full.Substring(0, i);
+                user = full.Substring(i + 1);
+                return;
             }
+            domain = full.IndexOf('@') > 0 ? "" : ".";
+            user = full;
         }
     }
 }

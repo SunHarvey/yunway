@@ -47,7 +47,7 @@ type Server struct {
 	Group       string `json:"group"`
 	Address     string `json:"address"` // 内网地址，例如 172.16.0.10:3389
 	Description string `json:"description,omitempty"`
-	// PubKeyFingerprint 是 RDP 服务器公钥的指纹（客户端计算后上报），为空表示尚未记录。
+	// PubKeyFingerprint 是 Windows 远程桌面证书公钥的 SHA-256（Gate 连接 Windows 时取得），为空表示尚未记录。
 	PubKeyFingerprint string     `json:"pubkey_fingerprint,omitempty"`
 	PubKeyPinnedAt    *time.Time `json:"pubkey_pinned_at,omitempty"`
 	// AgentKeyHash 是改密代理密钥的 SHA-256，为空表示没有配置改密代理。

@@ -16,7 +16,19 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 
 已在 Windows 11 + Build Tools 2022（17.14）上编译和打包通过，没有警告。从 mstscax.dll 生成互操作程序集时 MSBuild 会对 `get_UIParentWindowHandle` 报几十条 MSB3305，属正常情况，项目里已用 `ResolveComReferenceSilent` 关掉。
 
-注意 `OnReceivedTSPublicKey` 事件：接口里的 `pfContinueLogon` 是 `[out, retval]`，生成的互操作程序集把它变成了事件处理函数的**返回值**（返回 true 继续登录），事件参数里只有 `publicKey`。
+## 连接方式
+
+远程桌面控件不直接连 Gate，而是连本机 `127.0.0.1` 上的一个随机端口；客户端（`Rdp/TlsForwarder.cs`）再用 TLS 把数据转到 Gate 的代理端口：
+
+```
+远程桌面控件 ──RDP──▶ 127.0.0.1:随机端口 ══TLS══▶ Gate 代理端口 ──RDP──▶ Windows
+```
+
+- 代理证书不按证书链校验，而是必须和领令牌时 HTTPS 接口返回的 `tls_sha256` 一致，不一致就停止连接、不自动重试（提示"可能有人在网络中间拦截"）。
+- 每次连接（包括自动重连）都新建一个转发，只转发一条连接，断开后本机端口随即关闭。
+- Windows 的身份由 Gate 核对：领令牌前 Gate 自己连一次 Windows 比对证书公钥指纹，并要求 Windows 使用网络级身份验证（NLA）。所以控件的 `AuthenticationLevel` 是 0（不弹证书警告）。
+
+最初的设计是在控件的 `OnReceivedTSPublicKey` 事件里比对公钥，但在 TLS/NLA 连接中控件从不触发这个事件（调试器确认过），已经去掉，详见 [开发计划](ROADMAP.md) 的"已解决的问题"。
 
 仓库里的 `.ps1` 脚本必须保存为"UTF-8 带 BOM"，否则 Windows PowerShell 5.1 会按 GBK 读取，中文会乱码甚至无法运行。
 
@@ -28,7 +40,33 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
 ```
 
-通过的标准：sniff 识别到云栈令牌，Gate 校验令牌通过并转发。2026-12-01 在 Windows 11 上的结果：控件把令牌放在 X.224 连接请求固定头之后，原样为 `yw1.<令牌>`，奇数长度时补一个空格，再以 `\r\n` 结尾，没有任何前缀；后面紧跟 RDP_NEG_REQ（请求 TLS、CredSSP/NLA、RDSTLS）。
+通过的标准：sniff 识别到云栈令牌，Gate 校验令牌通过并转发，并且这条连接经过了本机 TLS 转发（Gate 日志里 `tls=true`）。2026-12-01 在 Windows 11 上的结果：控件把令牌放在 X.224 连接请求固定头之后，原样为 `yw1.<令牌>`，奇数长度时补一个空格，再以 `\r\n` 结尾，没有任何前缀；后面紧跟 RDP_NEG_REQ（请求 TLS、CredSSP/NLA、RDSTLS）。
+
+## 后台联调（连接真实的 Windows）
+
+`client/check/windows/rdp-integration.ps1` 用客户端真实的 `RdpTab` 经本机的测试 Gate 连接一台真实的 Windows，自动跑六个场景：首次连接时 Gate 记录 Windows 证书指纹并自动填密码登录、再次连接回到原来的会话、本机密码过期后重新同步、证书指纹和记录的不一致时 Gate 拒绝连接、Gate 意外退出后自动重连、管理员强制断开。目标可以就是运行测试的这台电脑：经 SSH 在后台运行，不占用桌面（Windows 11 专业版只允许一个交互会话，在本机桌面里用同一个账号连自己会被拒绝）。
+
+```powershell
+# 1. 准备（只需一次）：建一个只监听 127.0.0.1 的测试 Gate，目标默认是本机 127.0.0.1:3389、当前账号
+powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-integration.ps1 -Setup
+# 2. 录入目标账号的 Windows 密码（必须本人输入，不回显，经标准输入交给 Gate）
+powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-integration.ps1 -SetPassword
+# 3. 运行（可以反复运行）
+powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-integration.ps1
+# 用完删除测试 Gate 的全部数据（包括加密保存的 Windows 密码和主密钥）
+powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-integration.ps1 -Clean
+```
+
+控件自己弹出的提示框在后台没人点，测试程序会记下标题后自动关掉。
+
+2026-12-01 在 Windows 11 虚拟机上连它自己。第一轮 19 项检查 17 项通过，失败的 2 项是公钥指纹：控件在 TLS/NLA 连接中不触发公钥事件，客户端实际上接受任何证书。改成"本机 TLS 转发 + Gate 核对 Windows 证书"之后重跑，25 项检查全部通过，Gate 记录的 6 个会话都经过外层 TLS；Gate 记录的指纹和在 Windows 上按 [运维手册](operations.md) 的 PowerShell 方法算出来的一致。联调中发现并已修正的其他问题：
+
+- **只写用户名的 Windows 账号登录失败**（断开原因 519，"没有识别提供给安全包的凭证"）：网络级别身份验证（NLA）不接受"有用户名、没有域"的账号。现在只写用户名时按目标服务器的本地账号（域为 `.`）登录。
+- **控件弹出错误提示框时程序崩溃**：控件的提示框（TaskDialog）需要通用控件 6.0，程序清单里没有声明时会因为找不到函数而崩溃。已在 `app.manifest` 里声明。
+- **断线重连时 Gate 暂时连不上就放弃**：第一次自动重连时如果 Gate 还没恢复（网络没通、Gate 重启中），之前会直接报错；现在按 2、4、8、16、30 秒继续重试。
+- 控件对有些断开原因没有说明文字，状态栏只剩错误代码，现在会显示"连接已断开"。
+
+- 用 csc 直接编译的测试程序没有声明目标框架，.NET Framework 按旧行为不接受"由系统选择 TLS 版本"，转发会报参数错误。现在这种情况下改为明确使用 TLS 1.2（正式的 Yunway.exe 不受影响）。
 
 ## 在 Mac / Linux 上检查
 
@@ -42,7 +80,7 @@ client/check/check.sh
 脚本做两件事，最后输出"全部检查通过"：
 
 1. **编译检查**：按 .NET Framework 4.8 编译客户端全部源码，警告也算失败。.NET Framework 的引用程序集由 .NET SDK 自动从 NuGet 下载；远程桌面控件的类型用 `check/CompileCheck/MstscStubs.cs` 代替（真实的互操作程序集只能在 Windows 上生成）。替身已按 Windows 上实际生成的互操作程序集逐项核对过；客户端用到控件的新成员时，要在替身里照实际签名补上。
-2. **接口联调**：临时启动一个 Gate（数据放在临时目录，结束后删除），把客户端的接口、同步、本机凭据、令牌编码代码原样编进一个能在本机运行的程序（`check/ApiHarness`），走一遍登录 → 同步列表 → 取账号 → 领令牌 → 经代理转发 → 公钥指纹 → 改密后同步 → 强制下线，最后确认 Gate 的数据和日志里没有明文密码。
+2. **接口联调**：临时启动一个 Gate（数据放在临时目录，结束后删除），把客户端的接口、同步、本机凭据、令牌编码代码原样编进一个能在本机运行的程序（`check/ApiHarness`），走一遍登录 → 同步列表 → 取账号 → 领令牌 → 经本机 TLS 转发连代理（指纹一致时通过、不一致时拒绝，不加 TLS 的普通 RDP 被 Gate 拒绝）→ 改密后同步 → 强制下线，最后确认 Gate 的数据和日志里没有明文密码。这里的假 Windows 不做 TLS，所以 Gate 的证书比对是关掉的（比对由 Gate 自己的 `go test` 覆盖）。
 
 默认使用本机 18443、23389、33389 端口，被占用时可以换：`YW_API_PORT=28443 YW_PROXY_PORT=33390 YW_WIN_PORT=43389 client/check/check.sh`。
 
@@ -67,7 +105,7 @@ client/check/check.sh
 | 断线重连 | 已登录的会话因网络中断断开，自动领新令牌重连（最多 5 次），回到原来的桌面 |
 | 后台闲置断开 | 不在前台的标签闲置超过 10 分钟自动断开（Windows 上的桌面保留），切回标签自动重连。可在"设置"里修改 |
 | 闲置锁定 | 电脑 15 分钟无操作时锁定云栈，需要输入密码解锁（远程桌面保持连接）。可在"设置"里修改 |
-| 服务器身份校验 | 第一次连接某台服务器时记录它的公钥指纹，以后每次连接都比对，不一致时中断连接 |
+| 服务器身份校验 | 由 Gate 负责：每次连接前 Gate 自己连一次 Windows 比对证书公钥指纹（第一次自动记录），并要求网络级身份验证；客户端到 Gate 这一段用 TLS，只接受 Gate 接口给出指纹的证书 |
 
 ## 本机文件
 
@@ -85,11 +123,27 @@ client/check/check.sh
 
 **提示"本机的凭据委派策略不允许自动填写密码"（错误代码 5639、5895、8455）**
 
-Windows 不允许把密码自动发给"无法验证身份"的服务器。用管理员身份导入 `tools\allow-credential-delegation.reg`（建议先把里面的 `TERMSRV/*` 改成 `TERMSRV/你的Gate域名`），重新打开云栈。
+Windows 不允许把密码自动发给"无法验证身份"的服务器。用管理员身份导入 `tools\allow-credential-delegation.reg`，重新打开云栈。它只放行 `TERMSRV/127.0.0.1`（控件总是连本机的转发端口），不影响这台电脑用 mstsc 连其他服务器。
 
-**提示"服务器的身份与之前记录的不一致"**
+**提示"Windows 不接受这个账号的格式"（错误代码 519）**
 
-服务器重装过系统或更换了远程桌面证书时会出现。确认无误后，管理员在控制台的服务器页面点"重置指纹"。如果服务器没有变动，可能存在中间人攻击，请联系管理员排查。
+网络级别身份验证（NLA）不接受这种写法的账号。管理员在控制台把账号改成 `计算机名\用户名`（本地账号）或 `域名\用户名`（域账号）。只写用户名时客户端已经按本地账号处理，一般不会再出现。
+
+**提示"服务器 xxx 的证书和以前记录的不一致"**
+
+Gate 连这台 Windows 时拿到的证书公钥和第一次记录的不一样，已拒绝连接并通知管理员。服务器重装过系统或更换了远程桌面证书时会出现；管理员按 [运维手册](operations.md) 的"核对服务器证书指纹"确认后重置。如果服务器没有变动，可能有人冒充这台服务器。
+
+**提示"Gate 代理端口出示的证书和 Gate 接口给出的不一致"**
+
+你和 Gate 之间有设备在拦截加密连接（例如公司或酒店的上网行为管理），客户端已停止连接，不会把任何数据发给它。换个网络试试；一直这样请联系管理员。
+
+**提示"服务器 xxx 没有开启网络级身份验证（NLA）"**
+
+管理员需要在那台 Windows 的"系统属性 → 远程"里勾选"仅允许运行使用网络级别身份验证的远程桌面的计算机连接"。
+
+**提示"Gate 连不上服务器 xxx"**
+
+Gate 在发连接令牌前要先连一次这台 Windows。可能是服务器关机、网络不通或远程桌面没有开启；自动重连时客户端会继续重试。
 
 **提示"Windows 账号已被锁定"**
 

@@ -50,10 +50,25 @@ func Run(cfg *config.Config) error {
 	}
 	defer c.Close()
 
-	// RDP 代理
+	// RDP 代理。外层 TLS 证书启动时先加载一次（没有配置时自动生成），有问题直接退出。
+	_, proxyFP, err := c.ProxyCert.Get()
+	if err != nil {
+		return err
+	}
+	certFile, _ := c.ProxyCert.Files()
+	log.Info("代理外层 TLS 证书", "file", certFile, "sha256", proxyFP)
+	if cfg.Proxy.AllowPlainRDP {
+		log.Warn("代理端口允许不加外层 TLS 的普通 RDP 连接（proxy.allow_plain_rdp），只应在测试时打开")
+	}
+	if !cfg.Security.RequireNLA {
+		log.Warn("没有要求网络级身份验证（security.require_nla 为 false）")
+	}
 	p := proxy.New(c, proxy.Options{
 		FirstPacketTimeout: cfg.Proxy.FirstPacketTimeout.Duration,
 		DialTimeout:        cfg.Proxy.DialTimeout.Duration,
+		TLSConfig:          c.ProxyCert.TLSConfig(),
+		AllowPlain:         cfg.Proxy.AllowPlainRDP,
+		RequireNLA:         cfg.Security.RequireNLA,
 		Logger:             log.With("component", "proxy"),
 		OnSessionStart:     c.OnSessionStart,
 		OnSessionEnd:       c.OnSessionEnd,

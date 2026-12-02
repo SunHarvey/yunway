@@ -92,6 +92,26 @@ func (m *Monitor) Record(kind, detail string) {
 	}
 }
 
+// SendThrottled 发送告警，但同一个 key 在统计窗口内只发一次（例如同一台服务器的指纹不一致，使用者反复重试时不刷屏）。
+// 返回是否真的发送了。
+func (m *Monitor) SendThrottled(key, text string) bool {
+	if m == nil {
+		return false
+	}
+	now := m.now()
+	m.mu.Lock()
+	k := "once:" + key
+	if t, ok := m.lastSent[k]; ok && now.Sub(t) < m.window {
+		m.mu.Unlock()
+		m.log.Warn("告警（窗口内已发送过，不重复发送）", "text", text)
+		return false
+	}
+	m.lastSent[k] = now
+	m.mu.Unlock()
+	m.Send(text)
+	return true
+}
+
 // Send 立即发送一条告警（异步）。
 func (m *Monitor) Send(text string) {
 	if m == nil {

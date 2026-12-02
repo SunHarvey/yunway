@@ -38,13 +38,15 @@ try {
     # 测试用的随机密码（满足 Gate 的复杂度要求），只用于这个临时 Gate
     $userPass = [guid]::NewGuid().ToString('N').Substring(0, 16) + 'Aa1!'
     $winPass = [guid]::NewGuid().ToString('N').Substring(0, 16) + 'Bb2!'
+    # 后面接的"Windows"是 sniff，它不回复协商结果、也没有证书，所以关掉 Gate 的证书比对和 NLA 要求。
     $esc = $work.Replace('\', '\\')
     @"
 {
   "data_dir": "$esc\\data",
   "master_key_file": "$esc\\master.key",
   "api": {"listen": "127.0.0.1:$ApiPort"},
-  "proxy": {"listen": "127.0.0.1:$ProxyPort", "public_host": "127.0.0.1", "public_port": $ProxyPort}
+  "proxy": {"listen": "127.0.0.1:$ProxyPort", "public_host": "127.0.0.1", "public_port": $ProxyPort},
+  "security": {"pubkey_policy": "off", "require_nla": false}
 }
 "@ | Set-Content -Encoding ASCII config.json
     $env:YUNWAY_CONFIG = Join-Path $work 'config.json'
@@ -91,6 +93,7 @@ function Check($ok, $msg) { if ($ok) { "  通过  $msg" } else { "  失败  $msg
 Check ($rc -eq 0) 'rdptest 得到了连接结果（没有超时或异常）'
 Check ([bool]($sniffOut -match '识别到云栈令牌: yw1\.')) '控件发出的路由令牌格式正确（yw1. 开头，以 \r\n 结尾）'
 Check ([bool]($gateLog -match '会话开始')) 'Gate 校验令牌通过，并把连接转发到了目标'
+Check ([bool]($gateLog -match '会话开始.*tls=true')) '控件经客户端的本机 TLS 转发连接 Gate（外层 TLS）'
 Set-Location $PSScriptRoot
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 if ($fail -eq 0) { '全部通过'; exit 0 } else { "$fail 项失败"; exit 1 }

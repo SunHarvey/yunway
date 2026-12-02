@@ -7,10 +7,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Windows.Automation;
 using System.Windows.Forms;
 using Yunway.Client.Models;
 using Yunway.Client.Rdp;
@@ -42,6 +44,11 @@ internal static class RdpIntegration
 
         var logFile = Path.Combine(AppInfo.DataDir, "logs", DateTime.Now.ToString("yyyy-MM-dd") + ".log");
         long logStart = File.Exists(logFile) ? new FileInfo(logFile).Length : 0;
+
+        // 和 Yunway.exe 一样：启用视觉样式，程序清单（编译时用客户端的 app.manifest）声明通用控件 6.0。
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        DialogWatcher.Start();
 
         var form = new Form { Width = 1280, Height = 800, ShowInTaskbar = false, Text = "rdp-integration" };
         Application.ThreadException += (s, e) => Fail("界面线程异常: " + e.Exception);
@@ -87,7 +94,7 @@ internal static class RdpIntegration
         var list = await _sync.RefreshAsync();
         if (list.Count == 0) { Fail("用户没有任何服务器的权限"); return; }
         _srv = list[0];
-        Info("登录 Gate 成功，服务器 " + _srv.Name + "，公钥策略 " + _sync.PubkeyPolicy + "，Windows 账号 " + _winUser);
+        Info("登录 Gate 成功，服务器 " + _srv.Name + "，Windows 账号 " + _winUser);
         Info("本机凭据加密（DPAPI）: " + DpapiStatus());
         Info("Windows 上 " + WinUserName() + " 的会话: " + WinSession());
 
@@ -115,35 +122,36 @@ internal static class RdpIntegration
 
     private static async Task<bool> FirstConnect()
     {
-        Section("1. 首次连接：不输入密码直接登录，Gate 记录公钥指纹");
+        Section("1. 首次连接：Gate 先核对 Windows 证书并记录指纹，客户端经本机 TLS 转发连接、不输入密码直接登录");
         using (var admin = await Admin.Login(_gateUrl, _adminUser, _adminPass))
         {
             await admin.Get("/admin/sessions");
             int code = await admin.Post("/admin/servers/" + _srv.Id + "/pubkey/reset");
-            Info("控制台重置公钥指纹（模拟首次连接）: HTTP " + code);
+            Info("控制台重置证书指纹（模拟首次连接）: HTTP " + code);
         }
-        await _sync.RefreshAsync();
-        Check(string.IsNullOrEmpty(Current().PubkeyFingerprint), "连接前 Gate 上没有这台服务器的公钥指纹");
+        Check(await AdminFingerprint() == null, "连接前 Gate 上没有这台服务器的证书指纹");
 
         if (!await ConnectAndWait("登录 Windows 成功（密码由客户端自动填写）")) return false;
         _sessionId = WinSessionId();
         Info("Windows 会话: " + WinSession());
 
-        bool pinned = await WaitFor(async () =>
-        {
-            await _sync.RefreshAsync();
-            return !string.IsNullOrEmpty(Current().PubkeyFingerprint);
-        }, 10);
-        _fingerprint = Current().PubkeyFingerprint;
-        Check(pinned, "Gate 记录了公钥指纹 " + Short(_fingerprint));
+        _fingerprint = await AdminFingerprint();
+        Check(_fingerprint != null, "Gate 记录了 Windows 远程桌面证书的公钥指纹 " + Short(_fingerprint));
+        var local = LocalRdpCertFingerprints();
+        Info("本机证书: " + (local.Count == 0 ? "（没有读到）" : string.Join("；", local.Values)));
+        Check(_fingerprint != null && local.ContainsKey(_fingerprint),
+            "和本机远程桌面证书按运维手册的 PowerShell 方法算出的指纹一致");
+        var probe = RunGate("server", "probe", "-config", _gateConfig, "-name", _srv.Id);
+        Check(probe.Item1 == 0 && _fingerprint != null && probe.Item2.Contains(_fingerprint) && probe.Item2.Contains("NLA") &&
+              probe.Item2.Contains("一致"), "命令行 server probe 显示同样的指纹、NLA、和记录一致");
+        if (probe.Item1 != 0) Info(probe.Item2);
         return await DisconnectAndWait();
     }
 
     private static async Task<bool> SecondConnect()
     {
-        Section("2. 再次连接：公钥指纹一致，回到原来的 Windows 会话");
-        await _sync.RefreshAsync();
-        if (!await ConnectAndWait("登录成功，没有因为指纹比对被拦下")) return false;
+        Section("2. 再次连接：Gate 核对证书一致，回到原来的 Windows 会话");
+        if (!await ConnectAndWait("登录成功，没有因为证书比对被拦下")) return false;
         var sid = WinSessionId();
         Check(sid != null && sid == _sessionId, "回到原来的 Windows 会话（ID " + sid + "）");
         return await DisconnectAndWait();
@@ -173,18 +181,20 @@ internal static class RdpIntegration
 
     private static async Task PubkeyMismatch()
     {
-        Section("4. 公钥指纹不一致：中断连接，不登录");
+        Section("4. Windows 证书和记录的不一致（模拟服务器被冒充）：Gate 拒绝发令牌并告警，客户端不连接");
         if (string.IsNullOrEmpty(_fingerprint)) { Fail("没有记录到指纹，跳过"); return; }
         var fake = _fingerprint.Substring(0, _fingerprint.Length - 1) + (_fingerprint.EndsWith("0") ? "1" : "0");
-        _sync.SetFingerprint(_srv.Id, fake);
-        Info("把客户端记录的指纹改成 " + Short(fake) + "（模拟服务器被替换 / 中间人）");
+        var set = RunGate("server", "edit", "-config", _gateConfig, "-name", _srv.Id, "-pubkey", fake);
+        Check(set.Item1 == 0, "用命令行把 Gate 记录的指纹改成只差最后一位的假值（…" + fake.Substring(fake.Length - 8) + "，正确的是 …" +
+            _fingerprint.Substring(_fingerprint.Length - 8) + "）");
         History.Clear();
         await _tab.ConnectAsync();
         await WaitFor(() => Task.FromResult(Ended), 60);
-        Check(_tab.State == RdpState.Error && (_tab.StatusText ?? "").Contains("身份"), "提示服务器身份不一致并中断连接");
-        Check(!History.Exists(h => h == RdpState.Connected + " | " + _srv.Name), "没有登录进 Windows");
-        await _sync.RefreshAsync();
-        Check(Current().PubkeyFingerprint == _fingerprint, "Gate 上记录的指纹没有被改动");
+        Check(_tab.State == RdpState.Error && (_tab.StatusText ?? "").Contains("证书和以前记录的不一致"), "提示服务器证书不一致，拒绝连接");
+        Check(!History.Exists(h => h.Contains("正在连接 ") || h.Contains("加密连接")), "客户端没有发起远程桌面连接");
+        Check(await AdminFingerprint() == fake, "Gate 上记录的指纹没有被改动");
+        var restore = RunGate("server", "edit", "-config", _gateConfig, "-name", _srv.Id, "-pubkey", _fingerprint);
+        Check(restore.Item1 == 0, "把指纹改回正确的值");
     }
 
     private static async Task<bool> NetworkDrop()
@@ -198,8 +208,8 @@ internal static class RdpIntegration
         Check(await WaitFor(() => Task.FromResult(_tab.State == RdpState.Connecting && (_tab.StatusText ?? "").Contains("自动重连")), 30),
             "客户端发现断线，开始自动重连");
         await Task.Delay(6000);
-        _gatePid = StartGate();
-        Info("已重新启动 Gate（PID " + _gatePid + "）");
+        StartGate();
+        Info("已重新启动 Gate");
         await WaitFor(() => Task.FromResult(LoggedIn || Ended), 120);
         Check(History.Exists(h => h.Contains("第 2 次自动重连")), "Gate 还没恢复时没有放弃，继续按间隔重试");
         Check(LoggedIn, "自动重连成功");
@@ -233,8 +243,6 @@ internal static class RdpIntegration
     private static bool LoggedIn { get { return _tab.State == RdpState.Connected && _tab.StatusText == _srv.Name; } }
     private static bool Ended { get { return _tab.State == RdpState.Error || _tab.State == RdpState.Disconnected; } }
 
-    private static ServerItem Current() { return _sync.Find(_srv.Id) ?? _srv; }
-
     private static async Task<bool> ConnectAndWait(string what)
     {
         History.Clear();
@@ -264,28 +272,20 @@ internal static class RdpIntegration
         return await cond();
     }
 
-    private static int StartGate()
+    /// <summary>
+    /// 重新启动 Gate。经 cmd 启动、由 cmd 把输出写进日志文件：如果直接用 Process.Start 并重定向输出，
+    /// Gate 会继承本程序的标准输出管道，本程序退出后调用它的 PowerShell 一直等不到管道关闭。
+    /// </summary>
+    private static void StartGate()
     {
-        var psi = new ProcessStartInfo(_gateExe, "serve")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        psi.EnvironmentVariables["YUNWAY_CONFIG"] = _gateConfig;
-        var p = Process.Start(psi);
         var logPath = Path.Combine(Path.GetDirectoryName(_gateConfig), "gate-restart.log");
-        DataReceivedEventHandler sink = (s, e) =>
+        var psi = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+            "/c \"\"" + _gateExe + "\" serve -config \"" + _gateConfig + "\" >> \"" + logPath + "\" 2>&1\"")
         {
-            if (e.Data == null) return;
-            try { lock (History) File.AppendAllText(logPath, e.Data + Environment.NewLine, Encoding.UTF8); } catch (Exception) { }
+            UseShellExecute = true, // 不继承本程序的句柄
+            WindowStyle = ProcessWindowStyle.Hidden,
         };
-        p.OutputDataReceived += sink;
-        p.ErrorDataReceived += sink;
-        p.BeginOutputReadLine();
-        p.BeginErrorReadLine();
-        return p.Id;
+        Process.Start(psi);
     }
 
     private static string DpapiStatus()
@@ -319,6 +319,8 @@ internal static class RdpIntegration
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
+                // 没有控制台窗口时 query.exe 按系统的 OEM 代码页（中文系统是 GBK）输出
+                StandardOutputEncoding = Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage),
             };
             using (var p = Process.Start(psi))
             {
@@ -347,6 +349,71 @@ internal static class RdpIntegration
         return m.Success ? m.Groups[1].Value : null;
     }
 
+    /// <summary>控制台服务器页面上显示的证书指纹；没有记录时返回 null。</summary>
+    private static async Task<string> AdminFingerprint()
+    {
+        using (var admin = await Admin.Login(_gateUrl, _adminUser, _adminPass))
+        {
+            var html = await admin.Get("/admin/servers/" + _srv.Id);
+            var m = Regex.Match(html, "<code class=\"wrap\">([0-9a-f]{64})</code>");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+    }
+
+    /// <summary>
+    /// 本机远程桌面证书的公钥指纹：SHA-256(证书.PublicKey.EncodedKeyValue.RawData)，和 docs/operations.md 里
+    /// 让管理员在 Windows 上核对指纹的 PowerShell 写法一样。返回 指纹 → 说明。
+    /// </summary>
+    private static Dictionary<string, string> LocalRdpCertFingerprints()
+    {
+        var result = new Dictionary<string, string>();
+        foreach (var name in new[] { "Remote Desktop", "My" })
+        {
+            try
+            {
+                var st = new System.Security.Cryptography.X509Certificates.X509Store(name,
+                    System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine);
+                st.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadOnly);
+                foreach (var c in st.Certificates)
+                {
+                    using (var sha = SHA256.Create())
+                    {
+                        var h = sha.ComputeHash(c.PublicKey.EncodedKeyValue.RawData);
+                        var sb = new StringBuilder();
+                        foreach (var b in h) sb.Append(b.ToString("x2"));
+                        result[sb.ToString()] = name + "\\" + c.Subject + " " + Short(sb.ToString());
+                    }
+                }
+                st.Close();
+            }
+            catch (Exception ex) { Info("读取证书库 " + name + " 失败: " + ex.Message); }
+        }
+        return result;
+    }
+
+    /// <summary>运行 Gate 命令行（输出是 UTF-8），返回 (退出码, 输出)。</summary>
+    private static Tuple<int, string> RunGate(params string[] args)
+    {
+        var sb = new StringBuilder();
+        foreach (var a in args) sb.Append(sb.Length == 0 ? "" : " ").Append('"').Append(a).Append('"');
+        var psi = new ProcessStartInfo(_gateExe, sb.ToString())
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        using (var p = Process.Start(psi))
+        {
+            var err = p.StandardError.ReadToEndAsync();
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return Tuple.Create(p.ExitCode, output + err.Result);
+        }
+    }
+
     private static string Short(string fp)
     {
         return string.IsNullOrEmpty(fp) ? "（空）" : fp.Substring(0, Math.Min(16, fp.Length)) + "…";
@@ -367,6 +434,122 @@ internal static class RdpIntegration
     }
 
     private static void Fail(string msg) { Check(false, msg); }
+
+    /// <summary>
+    /// 远程桌面控件遇到身份验证错误等情况会自己弹出提示框（模态），后台运行时没人点，测试会卡住。
+    /// 这里在后台线程里找本进程的对话框，记下标题和内容后点"确定"关掉。
+    /// </summary>
+    private static class DialogWatcher
+    {
+        public static readonly List<string> Seen = new List<string>();
+        /// <summary>设置环境变量 YW_DEBUG_WINDOWS=1 时打印本进程新出现的每个顶层窗口。</summary>
+        private static readonly bool Debug = Environment.GetEnvironmentVariable("YW_DEBUG_WINDOWS") == "1";
+
+        private delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder sb, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+
+        public static void Start()
+        {
+            var t = new System.Threading.Thread(Loop) { IsBackground = true, Name = "DialogWatcher" };
+            t.SetApartmentState(System.Threading.ApartmentState.MTA);
+            t.Start();
+        }
+
+        private static void Loop()
+        {
+            uint me = (uint)Process.GetCurrentProcess().Id;
+            var reported = new HashSet<IntPtr>();
+            var known = new HashSet<IntPtr>();
+            while (true)
+            {
+                System.Threading.Thread.Sleep(500);
+                var found = new List<IntPtr>();
+                EnumWindows((h, l) =>
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid != me) return true;
+                    var cls = new StringBuilder(64);
+                    GetClassName(h, cls, cls.Capacity);
+                    bool visible = IsWindowVisible(h);
+                    if (Debug && known.Add(h))
+                    {
+                        var t = new StringBuilder(256);
+                        GetWindowText(h, t, t.Capacity);
+                        Console.WriteLine(string.Format("    [{0,6:0.0}s] [窗口] {1} 「{2}」{3}", Clock.Elapsed.TotalSeconds, cls, t, visible ? "" : "（隐藏）"));
+                    }
+                    // 后台会话里窗口都报告为"不可见"，所以不看可见性：本进程的 #32770 窗口都是控件弹出的对话框
+                    if (cls.ToString() == "#32770") found.Add(h);
+                    return true;
+                }, IntPtr.Zero);
+                foreach (var h in found)
+                {
+                    bool first = reported.Add(h);
+                    // UI 自动化在没有交互桌面的会话里可能卡住，放到单独线程里限时执行
+                    var worker = new System.Threading.Thread(() =>
+                    {
+                        try { Handle(h, first); }
+                        catch (Exception ex) { Console.WriteLine("    [对话框] 处理失败: " + ex.Message); }
+                    }) { IsBackground = true };
+                    worker.SetApartmentState(System.Threading.ApartmentState.MTA);
+                    worker.Start();
+                    if (!worker.Join(8000))
+                    {
+                        var title = new StringBuilder(256);
+                        GetWindowText(h, title, title.Capacity);
+                        Console.WriteLine("    [对话框] 「" + title + "」读取内容超时，直接关闭");
+                        Close(h);
+                    }
+                }
+            }
+        }
+
+        /// <summary>关闭对话框：控件用的是 TaskDialog，不响应 WM_CLOSE，要用 TDM_CLICK_BUTTON 模拟点"确定"。</summary>
+        private static void Close(IntPtr h)
+        {
+            const uint TDM_CLICK_BUTTON = 0x0400 + 102;
+            PostMessage(h, TDM_CLICK_BUTTON, (IntPtr)1 /* IDOK */, IntPtr.Zero);
+            PostMessage(h, TDM_CLICK_BUTTON, (IntPtr)2 /* IDCANCEL */, IntPtr.Zero);
+            PostMessage(h, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private static void Handle(IntPtr h, bool first)
+        {
+            var title = new StringBuilder(256);
+            GetWindowText(h, title, title.Capacity);
+            var el = AutomationElement.FromHandle(h);
+            var texts = new List<string>();
+            AutomationElement ok = null, anyButton = null;
+            foreach (AutomationElement c in el.FindAll(TreeScope.Descendants, Condition.TrueCondition))
+            {
+                var name = (c.Current.Name ?? "").Trim();
+                if (c.Current.ControlType == ControlType.Button)
+                {
+                    if (anyButton == null) anyButton = c;
+                    if (name == "确定" || name == "OK" || name == "关闭" || name == "Close") ok = c;
+                }
+                else if (name.Length > 0 && !texts.Contains(name))
+                {
+                    texts.Add(name);
+                }
+            }
+            if (first)
+            {
+                var line = "控件弹出对话框「" + title + "」: " + string.Join(" / ", texts);
+                lock (Seen) Seen.Add(line);
+                Console.WriteLine(string.Format("    [{0,6:0.0}s] {1}", Clock.Elapsed.TotalSeconds, line));
+            }
+            object p;
+            var btn = ok ?? anyButton;
+            if (btn != null && btn.TryGetCurrentPattern(InvokePattern.Pattern, out p)) ((InvokePattern)p).Invoke();
+            else Close(h);
+        }
+    }
 
     /// <summary>登录管理控制台并提交表单（带 CSRF 值），用来模拟管理员操作。</summary>
     private sealed class Admin : IDisposable

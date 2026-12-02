@@ -37,6 +37,8 @@ type Core struct {
 
 	// Proxy 由服务进程设置，用于查询在线会话和强制断开；命令行工具中为 nil。
 	Proxy *proxy.Server
+	// ProxyCert 是代理端口外层 TLS 的证书（没有配置时第一次使用自动生成）。
+	ProxyCert *proxy.CertSource
 
 	limiter   *loginLimiter
 	totpMu    sync.Mutex
@@ -71,14 +73,20 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
+	certFile, keyFile, auto := cfg.ProxyCertFiles()
+	autoHost := ""
+	if auto {
+		autoHost = cfg.Proxy.PublicHost
+	}
 	c := &Core{
-		Cfg:      cfg,
-		Store:    st,
-		Keys:     keys,
-		Signer:   token.NewSigner(keys.SubKey("conn-token"), keys.SubKey("access-token"), keys.SubKey("csrf")),
-		Guard:    token.NewOnceGuard(),
-		Audit:    audit,
-		Sessions: sessions,
+		ProxyCert: proxy.NewCertSource(certFile, keyFile, autoHost),
+		Cfg:       cfg,
+		Store:     st,
+		Keys:      keys,
+		Signer:    token.NewSigner(keys.SubKey("conn-token"), keys.SubKey("access-token"), keys.SubKey("csrf")),
+		Guard:     token.NewOnceGuard(),
+		Audit:     audit,
+		Sessions:  sessions,
 		Alert: alert.New(cfg.Alert.WebhookURL, cfg.Alert.Window.Duration,
 			cfg.Alert.LoginFailureThreshold, cfg.Alert.TokenRejectThreshold, log),
 		Log:       log,

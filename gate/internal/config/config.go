@@ -84,6 +84,14 @@ type ProxyConfig struct {
 	// SkipClientIPCheck 为 true 时不校验"领令牌的 IP"和"连接代理的 IP"是否一致。
 	// 使用者经过多出口 NAT 时可能需要打开。
 	SkipClientIPCheck bool `json:"skip_client_ip_check"`
+
+	// TLSCert / TLSKey 是代理端口外层 TLS 用的证书。云栈客户端按 HTTPS 接口返回的指纹校验它，
+	// 所以可以是自签名证书；不填时 Gate 首次启动自动生成一份，保存在 data_dir/proxy-tls.pem。
+	TLSCert string `json:"tls_cert"`
+	TLSKey  string `json:"tls_key"`
+	// AllowPlainRDP 为 true 时代理端口也接受不加外层 TLS 的普通 RDP 连接（例如用 mstsc 打开 token issue 生成的 .rdp 测试）。
+	// 明文连接的令牌和远程桌面握手在公网上没有保护，正式使用时应保持 false。
+	AllowPlainRDP bool `json:"allow_plain_rdp"`
 }
 
 // AdminConfig 是管理控制台的配置。
@@ -105,8 +113,12 @@ type SecurityConfig struct {
 	LoginMaxFailures int `json:"login_max_failures"`
 	// LoginLockout 锁定时长。
 	LoginLockout Duration `json:"login_lockout"`
-	// PubkeyPolicy 服务器公钥指纹策略："tofu" 首次连接自动记录、之后比对；"off" 不比对。
+	// PubkeyPolicy 服务器公钥指纹策略："tofu" 每次领连接令牌前 Gate 自己连一次 Windows 取证书公钥，
+	// 第一次自动记录、之后比对，不一致时拒绝连接并告警；"off" 不比对。
 	PubkeyPolicy string `json:"pubkey_policy"`
+	// RequireNLA 为 true 时，Windows 没有选用网络级身份验证（NLA/CredSSP）的连接一律拒绝。
+	// NLA 会把登录过程和 Windows 的证书公钥绑定，Gate 到 Windows 这一段被人冒充时密码不会泄露。
+	RequireNLA bool `json:"require_nla"`
 }
 
 // AlertConfig 是告警配置。Webhook 兼容钉钉、企业微信群机器人的文本消息格式。
@@ -161,6 +173,7 @@ func Default() *Config {
 			LoginMaxFailures: 5,
 			LoginLockout:     D(15 * time.Minute),
 			PubkeyPolicy:     "tofu",
+			RequireNLA:       true,
 		},
 		Alert: AlertConfig{
 			Window:                D(5 * time.Minute),
@@ -194,6 +207,8 @@ func Load(path string) (*Config, error) {
 	cfg.MasterKeyFile = resolve(base, cfg.MasterKeyFile)
 	cfg.API.TLSCert = resolve(base, cfg.API.TLSCert)
 	cfg.API.TLSKey = resolve(base, cfg.API.TLSKey)
+	cfg.Proxy.TLSCert = resolve(base, cfg.Proxy.TLSCert)
+	cfg.Proxy.TLSKey = resolve(base, cfg.Proxy.TLSKey)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -221,6 +236,9 @@ func (c *Config) Validate() error {
 	}
 	if (c.API.TLSCert == "") != (c.API.TLSKey == "") {
 		errs = append(errs, errors.New("api.tls_cert 和 api.tls_key 必须同时填写"))
+	}
+	if (c.Proxy.TLSCert == "") != (c.Proxy.TLSKey == "") {
+		errs = append(errs, errors.New("proxy.tls_cert 和 proxy.tls_key 必须同时填写（都不填时自动生成）"))
 	}
 	if c.Proxy.Listen == "" {
 		errs = append(errs, errors.New("proxy.listen 不能为空"))
@@ -262,6 +280,16 @@ func (c *Config) Validate() error {
 // TLSEnabled 表示是否配置了 HTTPS 证书。
 func (c *Config) TLSEnabled() bool {
 	return c.API.TLSCert != "" && c.API.TLSKey != ""
+}
+
+// ProxyCertFiles 返回代理外层 TLS 证书和私钥的文件路径。auto 为 true 表示没有配置、使用自动生成的证书
+// （证书和私钥在同一个文件里）。
+func (c *Config) ProxyCertFiles() (cert, key string, auto bool) {
+	if c.Proxy.TLSCert != "" {
+		return c.Proxy.TLSCert, c.Proxy.TLSKey, false
+	}
+	p := filepath.Join(c.DataDir, "proxy-tls.pem")
+	return p, p, true
 }
 
 // Example 返回一份带注释说明的示例配置（JSON 不支持注释，说明见 docs）。

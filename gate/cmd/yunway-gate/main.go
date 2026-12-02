@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"yunway/gate/internal/config"
 	"yunway/gate/internal/core"
 	"yunway/gate/internal/ids"
+	"yunway/gate/internal/proxy"
 	"yunway/gate/internal/secret"
 	"yunway/gate/internal/server"
 	"yunway/gate/internal/store"
@@ -35,7 +37,7 @@ const usage = `云栈·关（Yunway Gate）
 
 管理（直接修改状态文件，服务运行时也可以使用）:
   user   add|list|passwd|totp|totp-off|disable|enable|logout
-  server add|list|edit|del
+  server add|list|edit|del|probe
   cred   set|list|del
   grant  add|list|del
   token  issue    签发连接令牌（测试用）
@@ -373,7 +375,7 @@ func cmdUser(args []string) error {
 
 func cmdServer(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: yunway-gate server add|list|edit|del [参数]")
+		return errors.New("用法: yunway-gate server add|list|edit|del|probe [参数]")
 	}
 	sub, args := args[0], args[1:]
 	e := newFlags("server "+sub, "")
@@ -382,6 +384,7 @@ func cmdServer(args []string) error {
 	addr := e.fs.String("address", "", "内网地址，例如 172.16.0.10:3389（不写端口时默认 3389）")
 	group := e.fs.String("group", "", "分组")
 	desc := e.fs.String("desc", "", "说明")
+	pubkey := e.fs.String("pubkey", "", "edit 时手动设置证书公钥指纹（64 位十六进制，可从 server probe 得到）；填 reset 表示清除、下次连接时重新记录")
 	e.fs.Parse(args)
 
 	c, err := e.open()
@@ -446,11 +449,60 @@ func cmdServer(args []string) error {
 		if set["desc"] {
 			d = *desc
 		}
-		if err := c.UpdateServer(s.ID, n, g, a, d); err != nil {
+		if set["rename"] || set["group"] || set["address"] || set["desc"] {
+			if err := c.UpdateServer(s.ID, n, g, a, d); err != nil {
+				return err
+			}
+			c.Record(core.AuditEntry{Action: "server.update", OK: true, ServerID: s.ID, ServerName: n, Operator: "cli"})
+		}
+		if set["pubkey"] {
+			fp := strings.TrimSpace(*pubkey)
+			if strings.EqualFold(fp, "reset") {
+				fp = ""
+			}
+			if err := c.SetServerPubkey(s.ID, fp); err != nil {
+				return err
+			}
+			detail := "清除证书公钥指纹"
+			if fp != "" {
+				detail = "手动设置证书公钥指纹 " + strings.ToLower(fp)
+			}
+			c.Record(core.AuditEntry{Action: "server.pubkey", OK: true, ServerID: s.ID, ServerName: n, Operator: "cli", Detail: detail})
+		}
+		fmt.Println("已修改。")
+	case "probe":
+		if err := requireFlag("name", *name); err != nil {
 			return err
 		}
-		c.Record(core.AuditEntry{Action: "server.update", OK: true, ServerID: s.ID, ServerName: n, Operator: "cli"})
-		fmt.Println("已修改。")
+		s := c.Store.Snapshot().ServerByIDOrName(*name)
+		if s == nil {
+			return fmt.Errorf("服务器 %q 不存在", *name)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := proxy.Probe(ctx, s.Address, c.Cfg.Proxy.DialTimeout.Duration, true)
+		if err != nil {
+			return fmt.Errorf("探测 %s（%s）失败: %w", s.Name, s.Address, err)
+		}
+		fmt.Printf("服务器:     %s（%s）\n", s.Name, s.Address)
+		fmt.Printf("安全协议:   %s\n", r.Negotiation)
+		if r.Fingerprint == "" {
+			fmt.Println("证书:       没有（服务器没有使用 TLS）")
+		} else {
+			fmt.Printf("证书主题:   %s（有效期至 %s）\n", r.Subject, r.NotAfter.Local().Format("2006-01-02"))
+			fmt.Printf("公钥指纹:   %s\n", r.Fingerprint)
+		}
+		switch {
+		case s.PubKeyFingerprint == "":
+			fmt.Println("记录的指纹: 尚未记录（下次有人连接时自动记录，也可以用 server edit -pubkey 手动设置）")
+		case s.PubKeyFingerprint == r.Fingerprint:
+			fmt.Println("记录的指纹: 一致")
+		default:
+			fmt.Printf("记录的指纹: %s\n            ！！！不一致：Gate 会拒绝连接。确认服务器确实换了证书后，用 server edit -pubkey 更新。\n", s.PubKeyFingerprint)
+		}
+		if c.Cfg.Security.RequireNLA && !r.Negotiation.NLA() {
+			fmt.Println("！！！这台服务器没有使用网络级身份验证（NLA），在 security.require_nla 为 true 时无法连接。")
+		}
 	case "del":
 		if err := requireFlag("name", *name); err != nil {
 			return err
@@ -711,6 +763,9 @@ func cmdToken(args []string) error {
 		d = c.Cfg.Security.ConnTokenTTL.Duration
 	}
 	fmt.Printf("令牌（%s 内有效，只能使用一次）:\n%s\n\n", d, tok)
+	if !c.Cfg.Proxy.AllowPlainRDP {
+		fmt.Println("注意：mstsc 不会加外层 TLS，需要先在配置里打开 proxy.allow_plain_rdp 并重启 Gate，测试完再关掉。")
+	}
 	fmt.Println("把下面几行保存为 test.rdp，用 mstsc 打开即可经代理连接（需要手动输入 Windows 密码）:")
 	fmt.Printf("full address:s:%s:%d\n", c.Cfg.Proxy.PublicHost, c.Cfg.Proxy.PublicPort)
 	fmt.Printf("loadbalanceinfo:s:%s\n", tok)

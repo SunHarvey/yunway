@@ -54,7 +54,6 @@ namespace Yunway.Client.Models
         [DataMember(Name = "has_credential")] public bool HasCredential { get; set; }
         [DataMember(Name = "credential_version")] public int CredentialVersion { get; set; }
         [DataMember(Name = "credential_id")] public string CredentialId { get; set; }
-        [DataMember(Name = "pubkey_fingerprint")] public string PubkeyFingerprint { get; set; }
 
         public override string ToString() { return Name; }
     }
@@ -63,7 +62,6 @@ namespace Yunway.Client.Models
     public sealed class ServerListResponse
     {
         [DataMember(Name = "servers")] public List<ServerItem> Servers { get; set; }
-        [DataMember(Name = "pubkey_policy")] public string PubkeyPolicy { get; set; }
         [DataMember(Name = "client")] public VersionInfo Client { get; set; }
     }
 
@@ -83,19 +81,7 @@ namespace Yunway.Client.Models
         [DataMember(Name = "port")] public int Port { get; set; }
         [DataMember(Name = "token")] public string Token { get; set; }
         [DataMember(Name = "expires_in")] public int ExpiresIn { get; set; }
-    }
-
-    [DataContract]
-    public sealed class PubkeyRequest
-    {
-        [DataMember(Name = "fingerprint")] public string Fingerprint { get; set; }
-    }
-
-    [DataContract]
-    public sealed class PubkeyResponse
-    {
-        // pinned 首次记录；match 一致；mismatch 不一致；disabled 未开启比对
-        [DataMember(Name = "status")] public string Status { get; set; }
-        [DataMember(Name = "expected")] public string Expected { get; set; }
+        // 代理端口外层 TLS 证书的 SHA-256 指纹，本机转发只接受这张证书（见 Rdp/TlsForwarder.cs）。
+        [DataMember(Name = "tls_sha256")] public string TlsSha256 { get; set; }
     }
 }

@@ -2,8 +2,16 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"errors"
+	"math/big"
 	"testing"
+	"time"
 )
 
 func TestExtractToken(t *testing.T) {
@@ -76,5 +84,70 @@ func TestRealWorldPacket(t *testing.T) {
 	}
 	if _, err := ExtractToken(got); !errors.Is(err, ErrNoToken) {
 		t.Fatalf("应识别为没有令牌, err=%v", err)
+	}
+}
+
+func TestParseConnectionConfirm(t *testing.T) {
+	cases := []struct {
+		name            string
+		hasNeg, failure bool
+		value           uint32
+		nla, tls        bool
+	}{
+		{"NLA", true, false, ProtocolHybrid, true, true},
+		{"NLA_EX", true, false, ProtocolHybridEx, true, true},
+		{"仅 TLS", true, false, ProtocolSSL, false, true},
+		{"标准 RDP 安全层", false, false, 0, false, false},
+		{"协商失败", true, true, 2, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pkt := BuildConnectionConfirm(c.hasNeg, c.failure, c.value)
+			got, err := ReadTPKT(bytes.NewReader(pkt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := ParseConnectionConfirm(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n.NLA() != c.nla || n.TLS() != c.tls || n.Failed != c.failure {
+				t.Fatalf("解析结果不对: %+v", n)
+			}
+			if c.failure && n.FailureCode != c.value {
+				t.Fatalf("失败代码 = %d", n.FailureCode)
+			}
+			if n.String() == "" {
+				t.Fatal("描述不应为空")
+			}
+		})
+	}
+	// 连接请求不是 Connection Confirm
+	if _, err := ParseConnectionConfirm(BuildConnectionRequest("", true)); err == nil {
+		t.Fatal("连接请求不应被当作 Connection Confirm")
+	}
+}
+
+// 指纹算法要和 Windows 上 PowerShell 用 $cert.PublicKey.EncodedKeyValue.RawData 算出来的一致：
+// 对 RSA 证书来说就是 PKCS#1 RSAPublicKey 的 SHA-256。
+func TestPublicKeyFingerprintMatchesWindows(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "WIN"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	got, err := PublicKeyFingerprint(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(x509.MarshalPKCS1PublicKey(&key.PublicKey))
+	if want := hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("指纹 = %s, want %s", got, want)
 	}
 }

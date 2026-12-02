@@ -4,7 +4,7 @@
 
 | 功能 | 默认端口 | 说明 |
 |---|---|---|
-| RDP 代理 | 13389 | 云栈客户端经这里连接 Windows |
+| RDP 代理 | 13389 | 云栈客户端经这里连接 Windows（客户端到这里外面包一层 TLS，见 [接口说明](api.md)） |
 | HTTPS | 443 | 客户端接口、管理控制台（`/admin/`）、改密代理接口 |
 
 部署前请先完成 [环境准备](setup.md)。
@@ -61,6 +61,15 @@ chown -R yunway:yunway /var/lib/yunway && chmod 700 /var/lib/yunway
 | `alert.webhook_url` | 钉钉或企业微信群机器人地址（可选）。钉钉机器人安全设置选"自定义关键词"，关键词填"云栈" |
 | `rotation.interval` | 自动改密周期，例如 `"720h"`（30 天），`"0s"` 表示不自动改密 |
 
+下面几项保持默认即可，列出来是为了知道它们的作用：
+
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `proxy.tls_cert` / `proxy.tls_key` | 空 | 代理端口外层 TLS 的证书。不填时首次启动自动生成自签名证书（`data_dir/proxy-tls.pem`），客户端按 HTTPS 接口给出的指纹校验，不需要 CA 签发 |
+| `proxy.allow_plain_rdp` | `false` | 是否接受不加外层 TLS 的普通 RDP（mstsc）。只在用 `token issue` 测试时临时打开 |
+| `security.pubkey_policy` | `"tofu"` | 每次连接前 Gate 自己连一次 Windows 核对远程桌面证书公钥，第一次自动记录，变了就拒绝并告警 |
+| `security.require_nla` | `true` | Windows 必须使用网络级身份验证（NLA），否则拒绝连接 |
+
 完整配置项和默认值见 `gate/deploy/config.example.json`，说明见 `gate/internal/config/config.go`。时长写成 `"60s"`、`"12h"` 这样的格式。
 
 改完运行检查：
@@ -83,7 +92,7 @@ journalctl -u yunway-gate@a -f
 ## 5. 第一次使用
 
 1. 在控制台点自己的名字，**修改密码并开启二次验证**。
-2. **服务器** → 添加服务器（名称、分组、内网地址），然后在服务器页面设置 Windows 账号。
+2. **服务器** → 添加服务器（名称、分组、内网地址），然后在服务器页面设置 Windows 账号。Windows 需要开启"仅允许运行使用网络级别身份验证的远程桌面的计算机连接"（NLA，Windows 默认开启）。可以先运行 `sudo -u yunway yunway-gate server probe -name 服务器名` 确认 Gate 能连上、使用 NLA，并核对证书指纹（核对方法见 [运维手册](operations.md)）。
 3. **用户** → 新建使用者，在用户页面勾选可以访问的分组或服务器。
 4. 把 Windows 服务器安全组里的 3389 改成只允许 Gate 的内网 IP。
 5. 把云栈客户端（见 [客户端说明](client.md)）发给使用者，服务器地址填 `https://gate.example.com`。
@@ -95,10 +104,12 @@ journalctl -u yunway-gate@a -f
 ```bash
 yunway-gate user add -username alice -display 张三          # 不写 -password 会自动生成
 yunway-gate server add -name 生产-Web01 -group 生产 -address 172.16.0.10
-yunway-gate cred set -server 生产-Web01 -win-user administrator -win-password -   # - 表示从标准输入读取
+yunway-gate cred set -server 生产-Web01 -win-user administrator -win-password -   # - 表示从标准输入读取；域账号写成 域名\用户名
 yunway-gate grant add -user alice -group 生产
 yunway-gate user totp -username alice                       # 开启二次验证，输出密钥
-yunway-gate token issue -user alice -server 生产-Web01      # 签发测试令牌，输出可直接用 mstsc 打开的 .rdp 内容
+yunway-gate server probe -name 生产-Web01                   # Gate 连一次 Windows：是否用 NLA、证书公钥指纹、和记录的是否一致
+yunway-gate server edit -name 生产-Web01 -pubkey reset      # 清除记录的指纹（下次连接时重新记录）；也可以填 64 位指纹手动设置
+yunway-gate token issue -user alice -server 生产-Web01      # 签发测试令牌，输出 .rdp 内容（mstsc 需要临时打开 proxy.allow_plain_rdp）
 yunway-gate help
 ```
 
@@ -112,4 +123,5 @@ yunway-gate help
 | `/var/lib/yunway/audit/日期.jsonl` | 审计日志（每行一条） |
 | `/var/lib/yunway/sessions/日期.jsonl` | 会话记录 |
 | `/var/lib/yunway/backups/` | 每日自动备份的状态文件 |
+| `/var/lib/yunway/proxy-tls.pem` | 代理端口外层 TLS 的证书和私钥（没有配置 `proxy.tls_cert` 时自动生成）。删除后重启会生成新的，客户端下次连接自动用新指纹 |
 | `/etc/yunway/master.key` | 主密钥 |

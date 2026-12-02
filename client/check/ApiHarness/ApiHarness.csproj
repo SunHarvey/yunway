@@ -27,6 +27,7 @@
     <Compile Include="$(ClientSrc)/Services/Log.cs" />
     <Compile Include="$(ClientSrc)/Services/SyncService.cs" />
     <Compile Include="$(ClientSrc)/Rdp/LoadBalanceInfo.cs" />
+    <Compile Include="$(ClientSrc)/Rdp/TlsForwarder.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

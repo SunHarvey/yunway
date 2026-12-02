@@ -39,8 +39,8 @@ var (
 	ErrNoToken = errors.New("连接请求中没有云栈令牌")
 )
 
-// ReadFirstPacket 读取一个完整的 TPKT 包，并校验它是 X.224 连接请求。
-func ReadFirstPacket(r io.Reader) ([]byte, error) {
+// ReadTPKT 读取一个完整的 TPKT 包（不检查内容）。
+func ReadTPKT(r io.Reader) ([]byte, error) {
 	hdr := make([]byte, tpktHeaderLen)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		return nil, err
@@ -57,14 +57,120 @@ func ReadFirstPacket(r io.Reader) ([]byte, error) {
 	if _, err := io.ReadFull(r, pkt[tpktHeaderLen:]); err != nil {
 		return nil, err
 	}
-	if pkt[5]&x224CRCodeMask != x224CRCode {
-		return nil, ErrBadPacket
-	}
 	// LI 是 X.224 部分除自身以外的长度，正常等于包长 - TPKT 头 - 1，不能超出包的范围。
 	if int(pkt[4]) > n-tpktHeaderLen-1 || int(pkt[4]) < x224FixedLen-1 {
 		return nil, ErrBadPacket
 	}
 	return pkt, nil
+}
+
+// ReadFirstPacket 读取一个完整的 TPKT 包，并校验它是 X.224 连接请求。
+func ReadFirstPacket(r io.Reader) ([]byte, error) {
+	pkt, err := ReadTPKT(r)
+	if err != nil {
+		return nil, err
+	}
+	if pkt[5]&x224CRCodeMask != x224CRCode {
+		return nil, ErrBadPacket
+	}
+	return pkt, nil
+}
+
+// RDP 安全协议（RDP_NEG_REQ 的 requestedProtocols、RDP_NEG_RSP 的 selectedProtocol）。
+const (
+	ProtocolRDP      = 0x0 // 标准 RDP 安全层（没有 TLS）
+	ProtocolSSL      = 0x1 // TLS
+	ProtocolHybrid   = 0x2 // CredSSP（网络级身份验证 NLA）
+	ProtocolRDSTLS   = 0x4
+	ProtocolHybridEx = 0x8 // CredSSP + Early User Authorization Result
+)
+
+const (
+	x224CCCode  = 0xD0
+	negTypeRsp  = 0x02
+	negTypeFail = 0x03
+)
+
+// Negotiation 是 Windows 对连接请求的答复（X.224 Connection Confirm 中的协商结果）。
+type Negotiation struct {
+	// HasNeg 表示答复里带了 RDP_NEG_RSP / RDP_NEG_FAILURE；没带说明服务器只支持标准 RDP 安全层。
+	HasNeg bool
+	// Failed 为 true 表示服务器拒绝了客户端请求的安全协议，FailureCode 是原因。
+	Failed      bool
+	FailureCode uint32
+	// Selected 是服务器选定的安全协议。
+	Selected uint32
+}
+
+// NLA 表示服务器选用了网络级身份验证。
+func (n Negotiation) NLA() bool {
+	return !n.Failed && n.Selected&(ProtocolHybrid|ProtocolHybridEx) != 0
+}
+
+// TLS 表示服务器选用了带 TLS 的安全协议（之后会进行 TLS 握手）。
+func (n Negotiation) TLS() bool {
+	return !n.Failed && n.Selected != ProtocolRDP
+}
+
+// String 用中文描述协商结果（日志和错误提示使用）。
+func (n Negotiation) String() string {
+	switch {
+	case n.Failed:
+		return fmt.Sprintf("服务器拒绝了请求的安全协议（失败代码 %d）", n.FailureCode)
+	case !n.HasNeg || n.Selected == ProtocolRDP:
+		return "服务器只使用标准 RDP 安全层（没有 TLS 和 NLA）"
+	case n.NLA():
+		return fmt.Sprintf("网络级身份验证 NLA（协议 0x%X）", n.Selected)
+	default:
+		return fmt.Sprintf("仅 TLS、没有 NLA（协议 0x%X）", n.Selected)
+	}
+}
+
+// ParseConnectionConfirm 解析 Windows 回复的 X.224 Connection Confirm。
+func ParseConnectionConfirm(pkt []byte) (Negotiation, error) {
+	var n Negotiation
+	if len(pkt) < minFirstPacket || pkt[5]&x224CRCodeMask != x224CCCode {
+		return n, errors.New("Windows 的答复不是 X.224 Connection Confirm")
+	}
+	off := tpktHeaderLen + x224FixedLen
+	if len(pkt) < off+8 {
+		return n, nil
+	}
+	neg := pkt[off : off+8]
+	if binary.LittleEndian.Uint16(neg[2:4]) != 8 {
+		return n, errors.New("Windows 的协商结果长度不对")
+	}
+	v := binary.LittleEndian.Uint32(neg[4:8])
+	switch neg[0] {
+	case negTypeRsp:
+		n.HasNeg, n.Selected = true, v
+	case negTypeFail:
+		n.HasNeg, n.Failed, n.FailureCode = true, true, v
+	default:
+		return n, fmt.Errorf("未知的协商结果类型 0x%02X", neg[0])
+	}
+	return n, nil
+}
+
+// BuildConnectionConfirm 构造一个 X.224 Connection Confirm（测试用）。
+// failure 为 true 时 value 是失败代码，否则是选定的协议；hasNeg 为 false 时不带协商结果。
+func BuildConnectionConfirm(hasNeg, failure bool, value uint32) []byte {
+	b := []byte{0, x224CCCode, 0, 0, 0x12, 0x34, 0}
+	if hasNeg {
+		t := byte(negTypeRsp)
+		if failure {
+			t = negTypeFail
+		}
+		neg := []byte{t, 0, 8, 0, 0, 0, 0, 0}
+		binary.LittleEndian.PutUint32(neg[4:], value)
+		b = append(b, neg...)
+	}
+	b[0] = byte(len(b) - 1)
+	pkt := make([]byte, tpktHeaderLen+len(b))
+	pkt[0] = tpktVersion
+	binary.BigEndian.PutUint16(pkt[2:4], uint16(len(pkt)))
+	copy(pkt[tpktHeaderLen:], b)
+	return pkt
 }
 
 // VariablePart 返回 X.224 连接请求中 routingToken/cookie 所在的那一行（不含结尾的 \r\n）。

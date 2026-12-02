@@ -73,6 +73,45 @@ func (c *Core) SecurityCheck() []CheckResult {
 		add(CheckWarn, "令牌 IP 校验", "已关闭，令牌被截获后可以在其他地址使用")
 	}
 
+	// 代理外层 TLS
+	certFile, _ := c.ProxyCert.Files()
+	if _, _, auto := cfg.ProxyCertFiles(); auto {
+		if _, err := os.Stat(certFile); err != nil {
+			add(CheckOK, "代理加密", "首次启动服务时自动生成代理证书（%s）", certFile)
+		} else if fp, err := c.ProxyCert.Fingerprint(); err != nil {
+			add(CheckFail, "代理加密", "%v", err)
+		} else {
+			add(CheckOK, "代理加密", "客户端到 Gate 使用 TLS，证书自动生成，指纹 %s", fp)
+		}
+	} else if fp, err := c.ProxyCert.Fingerprint(); err != nil {
+		add(CheckFail, "代理加密", "%v", err)
+	} else {
+		add(CheckOK, "代理加密", "客户端到 Gate 使用 TLS，证书 %s，指纹 %s", certFile, fp)
+	}
+	if cfg.Proxy.AllowPlainRDP {
+		add(CheckWarn, "代理加密", "允许不加外层 TLS 的普通 RDP 连接（proxy.allow_plain_rdp），令牌和远程桌面握手会以明文经过网络，测试完请关闭")
+	}
+
+	// Gate 到 Windows
+	if cfg.Security.PubkeyPolicy != "tofu" {
+		add(CheckWarn, "服务器身份", "没有核对 Windows 证书（security.pubkey_policy 为 off），服务器被冒充时无法发现")
+	} else {
+		var unpinned int
+		for _, s := range c.Store.Snapshot().Servers {
+			if s.PubKeyFingerprint == "" {
+				unpinned++
+			}
+		}
+		if unpinned > 0 {
+			add(CheckOK, "服务器身份", "每次连接前核对 Windows 证书公钥；%d 台服务器尚未记录指纹（第一次连接时自动记录，可用 server probe 提前核对）", unpinned)
+		} else {
+			add(CheckOK, "服务器身份", "每次连接前核对 Windows 证书公钥，所有服务器都已记录指纹")
+		}
+	}
+	if !cfg.Security.RequireNLA {
+		add(CheckWarn, "网络级身份验证", "没有要求 NLA（security.require_nla 为 false），服务器被冒充时 Windows 密码可能泄露")
+	}
+
 	// 告警
 	if cfg.Alert.WebhookURL == "" {
 		add(CheckWarn, "告警", "没有配置 alert.webhook_url，异常情况只会写日志")
