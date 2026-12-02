@@ -2,6 +2,7 @@
 package core
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,7 +29,6 @@ type Core struct {
 	Store    *store.Store
 	Keys     *secret.Keyring
 	Signer   *token.Signer
-	Guard    *token.OnceGuard
 	Audit    *journal.Journal
 	Sessions *journal.Journal
 	Alert    *alert.Monitor
@@ -36,7 +36,7 @@ type Core struct {
 	Now      func() time.Time
 
 	// Proxy 由服务进程设置，用于查询在线会话和强制断开；命令行工具中为 nil。
-	Proxy *proxy.Server
+	Proxy *proxy.Peers
 	// ProxyCert 是代理端口外层 TLS 的证书（没有配置时第一次使用自动生成）。
 	ProxyCert *proxy.CertSource
 
@@ -44,8 +44,6 @@ type Core struct {
 	totpMu    sync.Mutex
 	totpSteps map[string]int64 // 用户最后一次使用的 TOTP 时间窗口，防止重放
 
-	kickMu sync.Mutex
-	kicks  map[string]time.Time // 管理员强制断开后，在这个时间之前不允许该用户重连该服务器
 }
 
 // Open 根据配置打开核心对象。
@@ -65,6 +63,13 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
+	version := st.Snapshot().Version
+	if version == 1 {
+		return nil, errors.New("请停止旧版 Gate、备份状态文件，并执行 yunway-gate migrate 后启动")
+	}
+	if version != 2 {
+		return nil, fmt.Errorf("不支持的数据版本 %d", version)
+	}
 	audit, err := journal.Open(filepath.Join(cfg.DataDir, "audit"))
 	if err != nil {
 		return nil, err
@@ -83,8 +88,7 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 		Cfg:       cfg,
 		Store:     st,
 		Keys:      keys,
-		Signer:    token.NewSigner(keys.SubKey("conn-token"), keys.SubKey("access-token"), keys.SubKey("csrf")),
-		Guard:     token.NewOnceGuard(),
+		Signer:    token.NewSigner(keys.SubKey("conn-token-v2"), keys.SubKey("access-token"), keys.SubKey("csrf")),
 		Audit:     audit,
 		Sessions:  sessions,
 		Alert: alert.New(cfg.Alert.WebhookURL, cfg.Alert.Window.Duration,
@@ -93,7 +97,6 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 		Now:       time.Now,
 		limiter:   newLoginLimiter(cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
 		totpSteps: map[string]int64{},
-		kicks:     map[string]time.Time{},
 	}
 	return c, nil
 }
@@ -252,6 +255,9 @@ func (c *Core) IssueConnToken(userID, serverID, clientIP string, ttl time.Durati
 	if !st.IsGranted(userID, serverID) {
 		return "", ErrNotGranted
 	}
+	if err := c.Store.CheckReconnect(userID, serverID, c.Now); err != nil {
+		return "", err
+	}
 	if ttl <= 0 {
 		ttl = c.Cfg.Security.ConnTokenTTL.Duration
 	}
@@ -267,16 +273,27 @@ func (c *Core) Authorize(tok, clientIP string) (*proxy.Target, error) {
 		c.Alert.Record(alert.TokenReject, fmt.Sprintf("%s：%v", clientIP, err))
 		return nil, err
 	}
-	if !c.Guard.Use(claims.Nonce, claims.Expiry, now) {
+	err = c.Store.ConsumeConnection(hex.EncodeToString(claims.Nonce[:]), claims.UserID, claims.ServerID, claims.Expiry, c.Now)
+	if errors.Is(err, store.ErrConnectionExpired) {
+		return nil, token.ErrExpired
+	}
+	if errors.Is(err, store.ErrAlreadyUsed) {
 		c.Alert.Record(alert.TokenReject, fmt.Sprintf("%s：令牌重复使用", clientIP))
 		return nil, token.ErrReplayed
 	}
+	if err != nil {
+		return nil, err
+	}
+	return c.connectionTarget(claims.UserID, claims.ServerID)
+}
+
+func (c *Core) connectionTarget(userID, serverID string) (*proxy.Target, error) {
 	st := c.Store.Snapshot()
-	u := st.UserByID(claims.UserID)
+	u := st.UserByID(userID)
 	if u == nil || u.Disabled {
 		return nil, ErrUserDisabled
 	}
-	srv := st.ServerByID(claims.ServerID)
+	srv := st.ServerByID(serverID)
 	if srv == nil {
 		return nil, ErrServerUnknown
 	}
@@ -295,36 +312,23 @@ func (c *Core) Authorize(tok, clientIP string) (*proxy.Target, error) {
 
 // BlockReconnect 在 d 时间内禁止用户重连服务器（管理员强制断开会话时使用，避免客户端自动重连回来）。
 // serverID 为空表示该用户的所有服务器。
-func (c *Core) BlockReconnect(userID, serverID string, d time.Duration) {
-	c.kickMu.Lock()
-	defer c.kickMu.Unlock()
+func (c *Core) BlockReconnect(userID, serverID string, d time.Duration) error {
 	now := c.Now()
-	for k, t := range c.kicks {
-		if now.After(t) {
-			delete(c.kicks, k)
-		}
-	}
-	c.kicks[userID+"/"+serverID] = now.Add(d)
-}
-
-// ReconnectBlocked 返回剩余的禁止重连时间；0 表示没有限制。
-func (c *Core) ReconnectBlocked(userID, serverID string) time.Duration {
-	c.kickMu.Lock()
-	defer c.kickMu.Unlock()
-	now := c.Now()
-	var left time.Duration
-	for _, k := range []string{userID + "/" + serverID, userID + "/"} {
-		if t, ok := c.kicks[k]; ok && t.After(now) && t.Sub(now) > left {
-			left = t.Sub(now)
-		}
-	}
-	return left
+	return c.Store.BlockReconnect(userID, serverID, now.Add(d), c.Now)
 }
 
 // OnSessionStart / OnSessionEnd 是代理回调：写审计和会话记录。
-func (c *Core) OnSessionStart(info proxy.SessionInfo) {
+func (c *Core) OnSessionStart(info proxy.SessionInfo) error {
+	// 此时会话已进入在线列表。补查拨号期间提交的禁用、撤权或禁连，封住与踢线并发的窗口。
+	if _, err := c.connectionTarget(info.UserID, info.ServerID); err != nil {
+		return err
+	}
+	if err := c.Store.CheckReconnect(info.UserID, info.ServerID, c.Now); err != nil {
+		return err
+	}
 	c.Record(AuditEntry{Action: "session.start", OK: true, UserID: info.UserID, Username: info.Username,
 		ServerID: info.ServerID, ServerName: info.ServerName, IP: info.ClientIP, Detail: info.ID})
+	return nil
 }
 
 func (c *Core) OnSessionEnd(rec proxy.SessionRecord) {
@@ -425,47 +429,6 @@ func (c *Core) EnableTOTP(userID string) (secretB32, uri string, err error) {
 		return "", "", err
 	}
 	return secretB32, totp.URI("云栈", username, secretB32), nil
-}
-
-// SetCredential 设置（新增或修改）某台服务器的 Windows 账号。userID 为空表示默认账号。
-// 修改密码时版本号加一，客户端据此重新同步。
-func (c *Core) SetCredential(serverID, userID, winUser, winPass string) (*store.Credential, error) {
-	winUser = strings.TrimSpace(winUser)
-	if winUser == "" || winPass == "" {
-		return nil, errors.New("Windows 用户名和密码都不能为空")
-	}
-	var out *store.Credential
-	err := c.Store.Update(func(st *store.State) error {
-		if st.ServerByID(serverID) == nil {
-			return ErrServerUnknown
-		}
-		if userID != "" && st.UserByID(userID) == nil {
-			return store.ErrNotFound
-		}
-		var cred *store.Credential
-		for _, x := range st.Credentials {
-			if x.ServerID == serverID && x.UserID == userID {
-				cred = x
-			}
-		}
-		now := c.Now()
-		if cred == nil {
-			cred = &store.Credential{ID: ids.New(), ServerID: serverID, UserID: userID}
-			st.Credentials = append(st.Credentials, cred)
-		}
-		enc, err := c.EncryptCredentialPassword(cred.ID, winPass)
-		if err != nil {
-			return err
-		}
-		cred.Username = winUser
-		cred.PasswordEnc = enc
-		cred.Version++
-		cred.Pending = nil
-		cred.UpdatedAt = now
-		out = cred
-		return nil
-	})
-	return out, err
 }
 
 func validName(s string) bool {

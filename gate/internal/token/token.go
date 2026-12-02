@@ -16,7 +16,6 @@ import (
 	"errors"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"yunway/gate/internal/ids"
@@ -133,7 +132,7 @@ func (s *Signer) IssueConn(userID, serverID, clientIP string, ttl time.Duration,
 }
 
 // ParseConn 校验连接令牌的签名和有效期，并在绑定了 IP 时校验客户端 IP。
-// 一次性使用由调用方通过 OnceGuard 保证。
+// 一次性使用由调用方在共享连接状态中原子记录。
 func (s *Signer) ParseConn(tok, clientIP string, checkIP bool, now time.Time) (ConnClaims, error) {
 	var c ConnClaims
 	if !strings.HasPrefix(tok, ConnPrefix) {
@@ -229,36 +228,4 @@ func (s *Signer) CSRF(c AccessClaims) string {
 	m.Write(c.Nonce[:])
 	m.Write([]byte(c.UserID))
 	return b64.EncodeToString(m.Sum(nil)[:18])
-}
-
-// OnceGuard 记录已使用过的连接令牌，保证每个令牌只能用一次。
-// 记录只保存在内存里，保存到令牌过期为止。
-type OnceGuard struct {
-	mu   sync.Mutex
-	seen map[[8]byte]time.Time
-	last time.Time
-}
-
-// NewOnceGuard 创建 OnceGuard。
-func NewOnceGuard() *OnceGuard {
-	return &OnceGuard{seen: make(map[[8]byte]time.Time)}
-}
-
-// Use 标记令牌已使用；如果之前已经用过，返回 false。
-func (g *OnceGuard) Use(nonce [8]byte, expiry, now time.Time) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if now.Sub(g.last) > time.Minute {
-		for k, exp := range g.seen {
-			if now.After(exp) {
-				delete(g.seen, k)
-			}
-		}
-		g.last = now
-	}
-	if _, ok := g.seen[nonce]; ok {
-		return false
-	}
-	g.seen[nonce] = expiry
-	return true
 }

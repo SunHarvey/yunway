@@ -23,9 +23,19 @@ sudo -u yunway yunway-gate backup -config /etc/yunway/config.json -out /tmp/yunw
 
 恢复：停止服务，把备份文件复制为 `/var/lib/yunway/state.json`（属主 yunway，权限 600），确认 `/etc/yunway/master.key` 是原来的主密钥，再启动服务。
 
+## 首次迁移共享 Windows 账号
+
+从状态文件版本 1 升级时，安排一次 Gate 维护窗口，先在旧控制台确认改密任务已结束。停止所有旧 Gate（包括会重新拉起旧程序的服务），并停止使用旧版命令行。用旧版 `yunway-gate backup` 备份 `state.json`，保留原主密钥。随后使用新版二进制执行：
+
+```bash
+sudo -u yunway /opt/yunway/b/yunway-gate migrate -config /etc/yunway/config.json
+```
+
+迁移将相同服务器、相同 Windows 账号的用户分配合并，保留凭据 ID 和对应密文。重复账号的密码不一致或存在待确认的改密时，命令会指出冲突并保留原文件。用旧版核对 Windows 实际密码，处理冲突后再迁移。成功后启动新版 Gate，并将命令行路径切到新版。若需退回旧版，先停新版，再恢复迁移前的备份；如果 Windows 在此期间改过密码，恢复后需核对实际密码。新安装直接使用版本 2。
+
 ## 平滑升级
 
-服务停止时会先停止接受新连接，等现有远程桌面会话结束（最长 `shutdown_grace`，默认 30 分钟）再退出。两个进程可以同时监听同一端口（SO_REUSEPORT），所以可以做到升级时不断开任何会话：
+使用共享账号格式和会话控制协议的 Gate 版本之间支持平滑升级。两个进程使用同一台主机、运行用户、主密钥和本地数据目录，同时监听同一端口。旧 Gate 收到停止信号后排空会话，超过 `shutdown_grace`（默认 30 分钟）会强制结束剩余连接。控制台可查看并断开两个进程的会话。
 
 ```bash
 # 当前运行的是 a，新版本放到 b
@@ -35,6 +45,8 @@ systemctl stop yunway-gate@a       # 旧进程不再接受新连接，等会话�
 systemctl disable yunway-gate@a && systemctl enable yunway-gate@b
 ln -sf /opt/yunway/b/yunway-gate /usr/local/bin/yunway-gate
 ```
+
+数据目录里的 `connections.json` 保存尚未过期的令牌消费记录及禁连期限，`control/` 保存各 Gate 的本地控制套接字。进程启动、排空和重启期间应保留这些运行数据。
 
 下次升级把 a 和 b 反过来。如果不在意断开会话，直接替换文件后 `systemctl restart yunway-gate@a` 也可以（客户端会自动重连）。
 

@@ -184,3 +184,34 @@ func TestAdminIPAllowlist(t *testing.T) {
 		t.Fatalf("允许网段的 IP 应能访问, got %d", st)
 	}
 }
+
+func TestRemoveOneSharedAccountBinding(t *testing.T) {
+	e := newEnv(t)
+	csrf := e.login("boss", "Boss-Pass-123")
+	srv, err := e.c.CreateServer("shared", "", "127.0.0.1:3389", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/servers/" + srv.ID
+	bob := e.c.Store.Snapshot().UserByName("bob")
+	post := func(urlPath string, form url.Values) {
+		t.Helper()
+		form.Set("csrf", csrf)
+		status, loc, _ := e.post(urlPath, form)
+		if status != http.StatusSeeOther || strings.Contains(loc, "err=") {
+			t.Fatalf("提交失败: %d %s", status, loc)
+		}
+	}
+	post(path+"/credentials", url.Values{"win_user": {"shared"}, "win_password": {"test-password"}})
+	post(path+"/credentials", url.Values{"win_user": {"SHARED"}, "user_id": {bob.ID}})
+	status, html := e.get(path)
+	if status != 200 || !strings.Contains(html, "value=\""+bob.ID+"\"") || strings.Contains(html, "test-password") {
+		t.Fatal("账号分配页面不正确")
+	}
+	cred := e.c.Store.Snapshot().CredentialFor(srv.ID, bob.ID)
+	post(path+"/credentials/"+cred.ID+"/delete", url.Values{"user_id": {bob.ID}})
+	left := e.c.Store.Snapshot().CredentialFor(srv.ID, "")
+	if left == nil || left.ID != cred.ID || len(left.Bindings) != 1 || left.Bindings[0] != "" {
+		t.Fatal("应只移除指定用户的分配")
+	}
+}

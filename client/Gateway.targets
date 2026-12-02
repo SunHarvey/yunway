@@ -1,0 +1,17 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(YunwayGateUrl)' == ''">
+    <YunwayGateUrl>http://127.0.0.1:18443</YunwayGateUrl>
+  </PropertyGroup>
+  <Target Name="EmbedYunwayGateway" BeforeTargets="CoreCompile">
+    <Error Condition="'$(YunwayGateUrl)' == ''" Text="请使用 -GateUrl 打包，或向 MSBuild 提供 /p:YunwayGateUrl=网关地址。" />
+    <ItemGroup>
+      <GatewayMetadata Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>YunwayGateUrl</_Parameter1>
+        <_Parameter2>$(YunwayGateUrl)</_Parameter2>
+      </GatewayMetadata>
+    </ItemGroup>
+    <WriteCodeFragment Language="C#" AssemblyAttributes="@(GatewayMetadata)" OutputFile="$(IntermediateOutputPath)Yunway.Gateway.g.cs">
+      <Output TaskParameter="OutputFile" ItemName="Compile" />
+    </WriteCodeFragment>
+  </Target>
+</Project>

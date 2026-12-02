@@ -276,9 +276,9 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	if !ok {
 		return
 	}
-	if left := a.c.ReconnectBlocked(cu.user.ID, s.ID); left > 0 {
-		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf(
-			"管理员已断开你与 %s 的连接，请 %d 分钟后再试，或联系管理员。", s.Name, int(left.Minutes())+1))
+	// 已禁连的用户无需探测 Windows。签发和消费令牌时仍会检查最新的共享状态。
+	if err := a.c.Store.CheckReconnect(cu.user.ID, s.ID, a.c.Now); err != nil {
+		writeConnectError(w, s.Name, err)
 		return
 	}
 	tlsFP, err := a.c.ProxyCert.Fingerprint()
@@ -312,7 +312,7 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	}
 	tok, err := a.c.IssueConnToken(cu.user.ID, s.ID, bindIP, 0)
 	if err != nil {
-		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
+		writeConnectError(w, s.Name, err)
 		return
 	}
 	a.c.Record(core.AuditEntry{Action: "connect.token", OK: true, UserID: cu.user.ID, Username: cu.user.Username,
@@ -324,6 +324,19 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		ExpiresIn: int(a.c.Cfg.Security.ConnTokenTTL.Duration.Seconds()),
 		TLSSHA256: tlsFP,
 	})
+}
+
+func writeConnectError(w http.ResponseWriter, serverName string, err error) {
+	var blocked *store.ReconnectBlocked
+	switch {
+	case errors.As(err, &blocked):
+		minutes := (blocked.Remaining + time.Minute - 1) / time.Minute
+		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf("管理员已断开你与 %s 的连接，请 %d 分钟后再试", serverName, minutes))
+	case errors.Is(err, core.ErrUserDisabled), errors.Is(err, core.ErrNotGranted), errors.Is(err, core.ErrServerUnknown):
+		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", "Gate 暂时无法核对连接授权，请稍后重试")
+	}
 }
 
 // ---------- 改密代理 ----------
@@ -353,7 +366,7 @@ type agentTasksResp struct {
 }
 
 func (a *API) agentTasks(w http.ResponseWriter, r *http.Request, srv *store.Server) {
-	tasks, err := a.c.AgentTasks(srv.ID)
+	tasks, err := a.c.AgentTasks(srv.ID, strings.TrimSpace(r.Header.Get("X-Yunway-Computer")))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return

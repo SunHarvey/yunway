@@ -8,7 +8,21 @@ namespace Yunway.Client.Forms
     {
         public static readonly Font Font = new Font("Microsoft YaHei UI", 9F);
         public static readonly Font TitleFont = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold);
-        public static readonly Color Accent = Color.FromArgb(22, 119, 255);
+        public static readonly Color Accent = Color.FromArgb(22, 96, 194);
+        public static readonly Color Ink = Color.FromArgb(20, 50, 82);
+        public static readonly Color Muted = Color.FromArgb(77, 102, 131);
+        public static readonly Color Ice = Color.FromArgb(232, 244, 255);
+        public static readonly Color Hover = Color.FromArgb(211, 232, 251);
+        public static readonly Color ErrorColor = Color.FromArgb(156, 55, 45);
+
+        public static Button Button(string text, bool primary = false)
+        {
+            var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(82, 32),
+                UseVisualStyleBackColor = false, FlatStyle = FlatStyle.Flat, Padding = new Padding(8, 2, 8, 2),
+                BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Ink };
+            button.FlatAppearance.BorderColor = primary ? Accent : Hover;
+            return button;
+        }
 
         public static Label Label(string text)
         {

@@ -63,7 +63,7 @@ try {
         # 只在用内网 IP 访问 Gate、证书名称对不上时才使用
         [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     }
-    $headers = @{ Authorization = "Agent $key" }
+    $headers = @{ Authorization = "Agent $key"; "X-Yunway-Computer" = $env:COMPUTERNAME }
 
     $resp = Invoke-RestMethod -Method Get -Uri "$gate/agent/v1/tasks" -Headers $headers -TimeoutSec 30
     $tasks = @($resp.tasks)

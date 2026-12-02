@@ -74,8 +74,8 @@ namespace Yunway.Check
             Check(TlsForwarder.Sha256Hex(Encoding.ASCII.GetBytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 "证书指纹按 SHA-256 小写十六进制计算");
             var s0 = Json.Deserialize<AppSettings>("{\"gate_url\":\"https://g\"}");
-            Check(s0.GateUrl == "https://g" && s0.IdleLockMinutes == 15 && s0.BackgroundDisconnectMinutes == 10 &&
-                  s0.AutoReconnect && s0.ReduceVisualEffects, "旧设置文件缺少的字段取默认值");
+            Check(!Json.Serialize(s0).Contains("gate_url") && AppInfo.BundledGateUrl != "https://g" && s0.IdleLockMinutes == 15 && s0.BackgroundDisconnectMinutes == 10 &&
+                  s0.AutoReconnect && s0.ReduceVisualEffects, "旧设置的网关不能覆盖打包地址，缺少的字段取默认值");
 
             Console.WriteLine("[登录]");
             var api = new ApiClient(gate);

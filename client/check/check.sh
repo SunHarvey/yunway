@@ -90,9 +90,15 @@ XDG_CONFIG_HOME="$work/home" dotnet "$work/harness/ApiHarness.dll" \
 }
 
 # Gate 的日志、审计、会话记录、状态文件里都不应出现明文密码
-if grep -rqF -e "$user_pass" -e "$win_pass" "$work/data" "$work/gate.log"; then
+if grep -D skip -rqF -e "$user_pass" -e "$win_pass" "$work/data" "$work/gate.log"; then
   echo "  失败  Gate 的数据或日志里出现了明文密码" >&2
   exit 1
+else
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    echo "  失败  无法完整检查 Gate 的数据和日志" >&2
+    exit "$status"
+  fi
 fi
 echo "  通过  Gate 的数据和日志里没有明文密码"
 echo "全部检查通过"

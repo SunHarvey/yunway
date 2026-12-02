@@ -4,7 +4,7 @@
 # 通过的标准：sniff 识别到云栈令牌，Gate 记录了会话开始（令牌校验通过并转发）。
 #
 # 准备：
-#   1. 编译客户端 Release 版：.\client\build.ps1（或 MSBuild Yunway.Client.sln /p:Configuration=Release）
+#   1. 编译客户端 Release 版：.\client\build.ps1 -GateUrl http://127.0.0.1:18443
 #   2. 准备 Windows 版 Gate。在 Mac 上：cd gate && GOOS=windows GOARCH=amd64 go build -o ../client/check/windows/yunway-gate.exe ./cmd/yunway-gate
 #      然后拷到本脚本所在目录（或用 -Gate 指定路径）
 # 用法：powershell -ExecutionPolicy Bypass -File .\rdp-token-test.ps1

@@ -30,4 +30,5 @@
     <Compile Include="$(ClientSrc)/Rdp/TlsForwarder.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
+  <Import Project="../../Gateway.targets" />
 </Project>

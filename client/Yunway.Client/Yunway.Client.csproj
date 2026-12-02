@@ -86,14 +86,17 @@
       <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="Forms\Ui.cs" />
+    <Compile Include="Forms\SkyPanel.cs" />
+    <Compile Include="Forms\ServerWorkspace.cs" />
+    <Compile Include="Forms\NavigationRail.cs" />
     <Compile Include="Forms\LoginForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Forms\MainForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="Forms\SettingsForm.cs">
-      <SubType>Form</SubType>
+    <Compile Include="Forms\SettingsView.cs">
+      <SubType>UserControl</SubType>
     </Compile>
   </ItemGroup>
   <ItemGroup>
@@ -101,4 +104,5 @@
     <None Include="App.config" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Import Project="../Gateway.targets" />
 </Project>

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,7 @@ type Server struct {
 	PubKeyFingerprint string     `json:"pubkey_fingerprint,omitempty"`
 	PubKeyPinnedAt    *time.Time `json:"pubkey_pinned_at,omitempty"`
 	// AgentKeyHash 是改密代理密钥的 SHA-256，为空表示没有配置改密代理。
+	ComputerName  string     `json:"computer_name,omitempty"` // Windows 改密代理报告的本机名
 	AgentKeyHash  string     `json:"agent_key_hash,omitempty"`
 	AgentLastSeen *time.Time `json:"agent_last_seen,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -58,17 +60,18 @@ type Server struct {
 }
 
 // Credential 是登录某台 Windows 服务器用的账号密码。
-// UserID 为空表示这台服务器的默认账号；不为空表示某个使用者专用的账号（优先使用）。
+// Bindings 保存使用这个账号的用户 ID；空字符串表示服务器的默认账号。
 type Credential struct {
-	ID          string           `json:"id"`
-	ServerID    string           `json:"server_id"`
-	UserID      string           `json:"user_id,omitempty"`
-	Username    string           `json:"username"`
-	PasswordEnc string           `json:"password_enc"`
-	Version     int              `json:"version"`
-	Pending     *PendingRotation `json:"pending,omitempty"`
-	UpdatedAt   time.Time        `json:"updated_at"`
-	RotatedAt   *time.Time       `json:"rotated_at,omitempty"`
+	ID           string           `json:"id"`
+	ServerID     string           `json:"server_id"`
+	LegacyUserID string           `json:"user_id,omitempty"` // 仅读取旧版数据
+	Bindings     []string         `json:"bindings,omitempty"`
+	Username     string           `json:"username"`
+	PasswordEnc  string           `json:"password_enc"`
+	Version      int              `json:"version"`
+	Pending      *PendingRotation `json:"pending,omitempty"`
+	UpdatedAt    time.Time        `json:"updated_at"`
+	RotatedAt    *time.Time       `json:"rotated_at,omitempty"`
 }
 
 // PendingRotation 是一次正在进行的自动改密：新密码已生成，等待 Windows 上的改密代理执行并确认。
@@ -123,7 +126,7 @@ func Open(dir string) (*Store, error) {
 			if _, err := os.Stat(s.path); err == nil {
 				return nil // 其他进程刚刚创建
 			}
-			return s.writeLocked(&State{Version: 1})
+			return s.writeLocked(&State{Version: 2})
 		}); err != nil {
 			return nil, err
 		}
@@ -211,12 +214,27 @@ func (s *Store) reloadIfChanged(force bool) error {
 
 // writeLocked 原子地写入状态文件，调用方必须持有文件锁。
 func (s *Store) writeLocked(st *State) error {
-	b, err := json.MarshalIndent(st, "", "  ")
+	if err := writeJSON(s.path, st); err != nil {
+		return err
+	}
+	fi, err := os.Stat(s.path)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.state, s.fi = st, fi
+	s.mu.Unlock()
+	return nil
+}
+
+// writeJSON 必须在文件锁内调用。
+func writeJSON(path string, value any) error {
+	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := s.path + ".tmp"
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -232,20 +250,13 @@ func (s *Store) writeLocked(st *State) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
 		d.Sync()
 		d.Close()
 	}
-	fi, err := os.Stat(s.path)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.state, s.fi = st, fi
-	s.mu.Unlock()
 	return nil
 }
 
@@ -306,13 +317,25 @@ func (st *State) validate() error {
 		}
 		snames[k] = true
 	}
-	creds := map[string]bool{}
+	if st.Version != 2 {
+		return fmt.Errorf("不支持的数据版本 %d", st.Version)
+	}
+	accounts := map[string]bool{}
+	bindings := map[string]bool{}
 	for _, c := range st.Credentials {
-		k := c.ServerID + "/" + c.UserID
-		if creds[k] {
-			return fmt.Errorf("同一台服务器的同一使用者只能有一个账号")
+		srv := st.ServerByID(c.ServerID)
+		key := c.ServerID + "/" + srv.AccountName(c.Username)
+		if accounts[key] || len(c.Bindings) == 0 || c.LegacyUserID != "" {
+			return fmt.Errorf("账号 %q 重复或缺少使用者", c.Username)
 		}
-		creds[k] = true
+		accounts[key] = true
+		for _, id := range c.Bindings {
+			key := c.ServerID + "/" + id
+			if bindings[key] {
+				return errors.New("同一台服务器的同一使用者只能分配一个账号")
+			}
+			bindings[key] = true
+		}
 	}
 	return nil
 }
@@ -384,14 +407,37 @@ func (st *State) CredentialFor(serverID, userID string) *Credential {
 		if c.ServerID != serverID {
 			continue
 		}
-		if c.UserID == userID && userID != "" {
+		if slices.Contains(c.Bindings, userID) {
 			return c
 		}
-		if c.UserID == "" {
+		if slices.Contains(c.Bindings, "") {
 			def = c
 		}
 	}
 	return def
+}
+
+// AccountName 将本机账号 user 与 .\user 视为同一账号，保留域名的区别。
+func (srv *Server) AccountName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	prefix, user, qualified := strings.Cut(name, `\`)
+	if qualified && (prefix == "." || (srv != nil && srv.ComputerName != "" && strings.EqualFold(prefix, srv.ComputerName))) {
+		return user
+	}
+	return name
+}
+
+// Unbind 只移除这一份分配；最后一个使用者移除时删除凭据。
+func (st *State) Unbind(c *Credential, userID string) bool {
+	i := slices.Index(c.Bindings, userID)
+	if i < 0 {
+		return false
+	}
+	c.Bindings = slices.Delete(c.Bindings, i, i+1)
+	if len(c.Bindings) == 0 {
+		st.RemoveCredential(c.ID)
+	}
+	return true
 }
 
 // CredentialsOfServer 返回某台服务器的全部凭据。

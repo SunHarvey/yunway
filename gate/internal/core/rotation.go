@@ -30,6 +30,25 @@ type AgentTask struct {
 	Version      int    `json:"version"`
 }
 
+// 首次上报计算机名前，无法判断限定名是否为本机账号的别名；等待代理确认后再改密。
+func rotationNameKnown(st *store.State, srv *store.Server, cred *store.Credential) bool {
+	if srv.ComputerName != "" {
+		return true
+	}
+	leaf := func(name string) string {
+		if _, user, ok := strings.Cut(name, `\`); ok {
+			return user
+		}
+		return name
+	}
+	for _, other := range st.CredentialsOfServer(srv.ID) {
+		if other.ID != cred.ID && leaf(srv.AccountName(other.Username)) == leaf(srv.AccountName(cred.Username)) {
+			return false
+		}
+	}
+	return true
+}
+
 // StartRotation 为一条凭据生成新密码，进入"等待改密代理执行"状态。
 func (c *Core) StartRotation(credID, operator string) error {
 	var cred *store.Credential
@@ -45,6 +64,9 @@ func (c *Core) StartRotation(credID, operator string) error {
 		}
 		if srv.AgentKeyHash == "" {
 			return fmt.Errorf("服务器 %s 还没有配置改密代理", srv.Name)
+		}
+		if !rotationNameKnown(st, srv, cred) {
+			return errors.New("账号名称可能指向同一本机账号，请更新并运行 Windows 改密代理确认计算机名")
 		}
 		srvName = srv.Name
 		if cred.Pending != nil {
@@ -130,7 +152,7 @@ func (c *Core) AuthenticateAgent(key string) (*store.Server, error) {
 }
 
 // AgentTasks 返回某台服务器待执行的改密任务。每次拉取计一次尝试，超过上限时告警（任务保留，继续重试）。
-func (c *Core) AgentTasks(serverID string) ([]AgentTask, error) {
+func (c *Core) AgentTasks(serverID, computerName string) ([]AgentTask, error) {
 	var tasks []AgentTask
 	var alerts []string
 	now := c.Now()
@@ -139,11 +161,20 @@ func (c *Core) AgentTasks(serverID string) ([]AgentTask, error) {
 		if srv == nil {
 			return ErrServerUnknown
 		}
+		if computerName != "" && !strings.EqualFold(srv.ComputerName, computerName) {
+			srv.ComputerName = computerName
+			if err := mergeAccounts(st, c.Keys); err != nil {
+				return err
+			}
+		}
 		srv.AgentLastSeen = &now
 		for _, cred := range st.CredentialsOfServer(serverID) {
 			p := cred.Pending
 			if p == nil {
 				continue
+			}
+			if !rotationNameKnown(st, srv, cred) {
+				return errors.New("存在无法区分的本机账号，请更新 Windows 改密代理")
 			}
 			pw, err := c.DecryptCredentialPassword(cred.ID, p.PasswordEnc)
 			if err != nil {

@@ -72,15 +72,3 @@ func TestAccessToken(t *testing.T) {
 		t.Fatal("同一令牌的 CSRF 值应一致")
 	}
 }
-
-func TestOnceGuard(t *testing.T) {
-	g := NewOnceGuard()
-	now := time.Now()
-	n := [8]byte{1, 2, 3}
-	if !g.Use(n, now.Add(time.Minute), now) {
-		t.Fatal("第一次应成功")
-	}
-	if g.Use(n, now.Add(time.Minute), now) {
-		t.Fatal("第二次应失败")
-	}
-}

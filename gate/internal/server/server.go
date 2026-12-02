@@ -73,7 +73,11 @@ func Run(cfg *config.Config) error {
 		OnSessionStart:     c.OnSessionStart,
 		OnSessionEnd:       c.OnSessionEnd,
 	})
-	c.Proxy = p
+	c.Proxy, err = proxy.OpenPeers(cfg.DataDir, p)
+	if err != nil {
+		return fmt.Errorf("打开会话控制套接字失败: %w", err)
+	}
+	defer c.Proxy.Close()
 	pln, err := netutil.Listen(cfg.Proxy.Listen)
 	if err != nil {
 		return fmt.Errorf("代理监听 %s 失败: %w", cfg.Proxy.Listen, err)

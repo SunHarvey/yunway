@@ -52,13 +52,18 @@ func startProxy(t *testing.T, c *core.Core) (*proxy.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { ln.Close() })
+	c.Proxy, err = proxy.OpenPeers(c.Cfg.DataDir, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Proxy.Close)
 	go p.Serve(ln)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		p.Shutdown(ctx)
 	})
-	c.Proxy = p
 	return p, ln.Addr().String()
 }
 
