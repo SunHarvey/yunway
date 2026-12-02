@@ -53,6 +53,7 @@ namespace Yunway.Client.Forms
             _api.Unauthorized += OnApiUnauthorized;
 
             Text = "云栈";
+            Icon = Ui.WindowIcon;
             Font = Ui.Font;
             Size = new Size(1360, 860);
             MinimumSize = new Size(900, 600);
@@ -163,7 +164,7 @@ namespace Yunway.Client.Forms
                     var about = new SkyPanel { Dock = DockStyle.Fill, Padding = new Padding(32) };
                     var info = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown,
                         BackColor = Color.Transparent, WrapContents = false };
-                    info.Controls.Add(new Label { Text = "云栈", AutoSize = true, Font = Ui.TitleFont, BackColor = Color.Transparent });
+                    info.Controls.Add(Ui.BrandHeading(Color.White, 52));
                     info.Controls.Add(new Label { Text = "Windows 远程桌面客户端  ·  " + AppInfo.Version, AutoSize = true, BackColor = Color.Transparent });
                     info.Controls.Add(new Label { Text = "当前网关  " + _api.BaseUrl, AutoSize = true, BackColor = Color.Transparent });
                     var logs = Ui.Button("打开日志目录");

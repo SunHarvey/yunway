@@ -16,6 +16,7 @@
     <WarningLevel>4</WarningLevel>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ClientSrc>$(MSBuildThisFileDirectory)../../Yunway.Client</ClientSrc>
+    <ApplicationIcon>$(ClientSrc)/Assets/Yunway.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -30,6 +31,12 @@
   <ItemGroup>
     <Compile Include="$(ClientSrc)/**/*.cs" Exclude="$(ClientSrc)/obj/**;$(ClientSrc)/bin/**" />
     <Compile Include="MstscStubs.cs" />
+    <EmbeddedResource Include="$(ClientSrc)/Assets/Yunway.ico">
+      <LogicalName>Yunway.Client.Forms.Yunway.ico</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(ClientSrc)/Assets/Yunway.png">
+      <LogicalName>Yunway.Client.Forms.Yunway.png</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <Import Project="../../Gateway.targets" />
 </Project>

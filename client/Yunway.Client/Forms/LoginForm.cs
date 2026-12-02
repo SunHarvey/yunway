@@ -41,6 +41,7 @@ namespace Yunway.Client.Forms
 
             Text = mode == LoginMode.Login ? "云栈 - 登录" : mode == LoginMode.Unlock ? "云栈 - 已锁定" : "云栈 - 重新登录";
             Font = Ui.Font;
+            Icon = Ui.WindowIcon;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = mode == LoginMode.Login;
@@ -59,8 +60,17 @@ namespace Yunway.Client.Forms
             var sky = new SkyPanel { Dock = initial ? DockStyle.Left : DockStyle.Top,
                 Width = 200, Height = 88, Padding = new Padding(18, 16, 18, 12) };
             var title = mode == LoginMode.Login ? "登录云栈" : mode == LoginMode.Unlock ? "云栈已锁定" : "请重新登录";
-            sky.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = initial ? ContentAlignment.TopLeft : ContentAlignment.MiddleLeft,
-                Font = Ui.TitleFont, BackColor = Color.Transparent, ForeColor = Color.White, Text = initial ? "☁  云栈" : title });
+            if (initial)
+            {
+                var brand = Ui.BrandHeading(Color.White, 36);
+                brand.Dock = DockStyle.Top;
+                sky.Controls.Add(brand);
+            }
+            else
+            {
+                sky.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                    Font = Ui.TitleFont, BackColor = Color.Transparent, ForeColor = Color.White, Text = title });
+            }
             var content = new Panel { Dock = DockStyle.Fill };
             content.Controls.Add(body);
             content.Controls.Add(sky);

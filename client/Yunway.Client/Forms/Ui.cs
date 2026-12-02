@@ -15,6 +15,31 @@ namespace Yunway.Client.Forms
         public static readonly Color Hover = Color.FromArgb(211, 232, 251);
         public static readonly Color ErrorColor = Color.FromArgb(156, 55, 45);
 
+        public static readonly Icon WindowIcon = new Icon(typeof(Ui), "Yunway.ico");
+        private static readonly Bitmap BrandImage = new Bitmap(typeof(Ui), "Yunway.png");
+
+        public static TableLayoutPanel BrandHeading(Color textColor, int logoSize)
+        {
+            var heading = new TableLayoutPanel
+            {
+                ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = Padding.Empty, BackColor = Color.Transparent
+            };
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            heading.Controls.Add(new PictureBox
+            {
+                Image = BrandImage, Size = new Size(logoSize, logoSize), SizeMode = PictureBoxSizeMode.Zoom,
+                Margin = new Padding(0, 0, 7, 0), Anchor = AnchorStyles.Left, TabStop = false
+            }, 0, 0);
+            heading.Controls.Add(new Label
+            {
+                Text = "云栈", Font = TitleFont, ForeColor = textColor, AutoSize = true,
+                Anchor = AnchorStyles.Left, Margin = Padding.Empty
+            }, 1, 0);
+            return heading;
+        }
+
         public static Button Button(string text, bool primary = false)
         {
             var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(82, 32),

@@ -20,8 +20,9 @@ namespace Yunway.Client.Forms
             Width = 168;
             Padding = new Padding(10, 14, 10, 12);
             BackColor = Ui.Ice;
-            var brand = new Label { Dock = DockStyle.Top, Height = 51, Font = Ui.TitleFont, ForeColor = Ui.Accent,
-                Text = "☁  云栈", TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(5,0,0,0) };
+            var brand = Ui.BrandHeading(Ui.Accent, 34);
+            brand.Dock = DockStyle.Top;
+            brand.Padding = new Padding(5, 4, 0, 13);
             var menu = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
             menu.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             string[] names = { "主窗口", signedIn ? "切换账号" : "登录", "连接服务器", "设置", "锁定", signedIn ? "重新登录" : "登录过期", "关于" };
