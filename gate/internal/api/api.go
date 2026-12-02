@@ -281,16 +281,16 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	if !ok {
 		return
 	}
-	if left := a.c.ReconnectBlocked(cu.user.ID, s.ID); left > 0 {
-		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf(
-			"管理员已断开你与 %s 的连接，请 %d 分钟后再试，或联系管理员。", s.Name, int(left.Minutes())+1))
-		return
-	}
 	bindIP := cu.ip
 	if a.c.Cfg.Proxy.SkipClientIPCheck {
 		bindIP = ""
 	}
 	tok, err := a.c.IssueConnToken(cu.user.ID, s.ID, bindIP, 0)
+	var blocked *store.ReconnectBlocked
+	if errors.As(err, &blocked) {
+		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf("管理员已断开你与 %s 的连接，请 %d 分钟后再试", s.Name, int((blocked.Remaining+time.Minute-1)/time.Minute)))
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 		return
@@ -405,7 +405,7 @@ type agentTasksResp struct {
 }
 
 func (a *API) agentTasks(w http.ResponseWriter, r *http.Request, srv *store.Server) {
-	tasks, err := a.c.AgentTasks(srv.ID)
+	tasks, err := a.c.AgentTasks(srv.ID, strings.TrimSpace(r.Header.Get("X-Yunway-Computer")))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return

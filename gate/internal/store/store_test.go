@@ -94,8 +94,8 @@ func TestGrantsAndCredentials(t *testing.T) {
 	if st.IsGranted(u.ID, s3.ID) {
 		t.Fatal("test1 不应被授权")
 	}
-	def := &Credential{ID: ids.New(), ServerID: s1.ID, Username: "shared"}
-	own := &Credential{ID: ids.New(), ServerID: s1.ID, UserID: u.ID, Username: "own"}
+	def := &Credential{ID: ids.New(), ServerID: s1.ID, Bindings: []string{""}, Username: "shared"}
+	own := &Credential{ID: ids.New(), ServerID: s1.ID, Bindings: []string{u.ID}, Username: "own"}
 	st.Credentials = []*Credential{def, own}
 	if c := st.CredentialFor(s1.ID, u.ID); c != own {
 		t.Fatal("应优先使用专用账号")

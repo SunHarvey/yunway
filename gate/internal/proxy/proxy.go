@@ -57,7 +57,7 @@ type Options struct {
 	DialTimeout        time.Duration
 	Logger             *slog.Logger
 	// OnSessionStart / OnSessionEnd / OnReject 是可选的回调（写审计、告警计数等）。
-	OnSessionStart func(SessionInfo)
+	OnSessionStart func(SessionInfo) error
 	OnSessionEnd   func(SessionRecord)
 	OnReject       func(clientIP, reason string)
 }
@@ -248,7 +248,10 @@ func (s *Server) handle(c net.Conn) {
 
 	s.log.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip)
 	if s.opts.OnSessionStart != nil {
-		s.opts.OnSessionStart(sess.info)
+		if err := s.opts.OnSessionStart(sess.info); err != nil {
+			s.log.Info("会话建立期间授权已变化", "session", sess.info.ID, "err", err)
+			sess.close("authorization_changed")
+		}
 	}
 
 	upBytes := make(chan int64, 1)

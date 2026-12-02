@@ -3,7 +3,8 @@
 # 正常使用一个实例即可：
 #   systemctl enable --now yunway-gate@a
 #
-# 模板的好处是平滑升级：把新版本放到 /opt/yunway/b/，
+# 首次由版本 1 迁移时先按 docs/operations.md 停旧服务并备份。
+# 支持共享会话控制的版本之间可平滑升级：把新版本放到 /opt/yunway/b/，
 #   systemctl start yunway-gate@b   # 新进程开始接受新连接（两个进程同时监听，SO_REUSEPORT）
 #   systemctl stop  yunway-gate@a   # 旧进程不再接受新连接，等现有会话结束后退出
 # 下次升级反过来。详见 docs/operations.md。

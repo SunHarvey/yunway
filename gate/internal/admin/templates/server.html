@@ -11,7 +11,7 @@
     <tr><th>适用于</th><th>Windows 用户名</th><th>版本</th><th>更新时间</th><th>自动改密</th><th></th></tr>
     {{range .Data.Credentials}}
     <tr>
-      <td>{{if .ForUser}}<a href="/admin/users/{{.ForUser.ID}}">{{.ForUser.Username}}</a> 专用{{else}}默认（所有人）{{end}}</td>
+      <td>{{if .ForUser}}<a href="/admin/users/{{.ForUser.ID}}">{{.ForUser.Username}}</a>{{else}}默认（所有人）{{end}}</td>
       <td>{{.C.Username}}</td><td>{{.C.Version}}</td><td>{{fmtTime .C.UpdatedAt}}</td>
       <td>{{if .C.Pending}}<span class="tag warn">进行中</span> 已尝试 {{.C.Pending.Attempts}} 次{{if .C.Pending.LastError}}：{{.C.Pending.LastError}}{{end}}
           {{else if .C.RotatedAt}}上次 {{fmtTime .C.RotatedAt}}{{else}}<span class="muted">-</span>{{end}}</td>
@@ -21,8 +21,8 @@
           <input type="hidden" name="csrf" value="{{$csrf}}"><button class="small">立即改密</button>
         </form>
         {{end}}
-        <form method="post" action="/admin/servers/{{$s.ID}}/credentials/{{.C.ID}}/delete" class="inline" data-confirm="删除这个账号？">
-          <input type="hidden" name="csrf" value="{{$csrf}}"><button class="small danger">删除</button>
+        <form method="post" action="/admin/servers/{{$s.ID}}/credentials/{{.C.ID}}/delete" class="inline" data-confirm="移除这份账号分配？">
+          <input type="hidden" name="csrf" value="{{$csrf}}">{{if .ForUser}}<input type="hidden" name="user_id" value="{{.ForUser.ID}}">{{end}}<button class="small danger">移除分配</button>
         </form>
       </td>
     </tr>
@@ -32,15 +32,15 @@
 
   <form method="post" action="/admin/servers/{{$s.ID}}/credentials" class="card">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="label">设置账号（已存在则修改密码，版本号加一，客户端下次连接时自动使用新密码）</div>
+    <div class="label">设置账号（复用已有账号时密码留空。更新密码会对使用该账号的所有人生效。）</div>
     <label>适用于
       <select name="user_id">
         <option value="">默认（所有有权限的人）</option>
-        {{range .Data.Users}}<option value="{{.ID}}">{{.Username}} 专用</option>{{end}}
+        {{range .Data.Users}}<option value="{{.ID}}">{{.Username}}</option>{{end}}
       </select>
     </label>
     <label>Windows 用户名<input name="win_user" required placeholder="例如 administrator 或 DOMAIN\user"></label>
-    <label>Windows 密码<input name="win_password" type="password" autocomplete="new-password" required></label>
+    <label>Windows 密码<input name="win_password" type="password" autocomplete="new-password"></label>
     <button class="primary">保存账号</button>
   </form>
 

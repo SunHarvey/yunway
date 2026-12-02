@@ -31,6 +31,7 @@ const usage = `云栈·关（Yunway Gate）
   init            初始化：生成配置示例、主密钥，创建第一个管理员
   check           安全检查
   backup          备份状态文件
+  migrate         将旧版账号迁移为共享账号（先用旧版备份并停止服务）
   version         显示版本
 
 管理（直接修改状态文件，服务运行时也可以使用）:
@@ -63,6 +64,8 @@ func main() {
 		err = cmdInit(args)
 	case "check":
 		err = cmdCheck(args)
+	case "migrate":
+		err = cmdMigrate(args)
 	case "backup":
 		err = cmdBackup(args)
 	case "version", "-v", "--version":
@@ -245,6 +248,20 @@ func cmdCheck(args []string) error {
 	if fails > 0 {
 		return fmt.Errorf("有 %d 项检查未通过", fails)
 	}
+	return nil
+}
+
+func cmdMigrate(args []string) error {
+	e := newFlags("migrate", "旧 Gate 停止且已备份后执行。冲突时保留旧状态文件。")
+	e.fs.Parse(args)
+	cfg, err := config.Load(*e.cfgPath)
+	if err != nil {
+		return err
+	}
+	if err := core.MigrateAccounts(cfg); err != nil {
+		return err
+	}
+	fmt.Println("共享账号数据已就绪。")
 	return nil
 }
 
@@ -484,7 +501,7 @@ func cmdCred(args []string) error {
 	srvName := e.fs.String("server", "", "服务器名称或 ID")
 	forUser := e.fs.String("user", "", "云栈用户名（不填表示这台服务器的默认账号）")
 	winUser := e.fs.String("win-user", "", "Windows 用户名")
-	winPass := e.fs.String("win-password", "", "Windows 密码（填 - 表示从标准输入读取）")
+	winPass := e.fs.String("win-password", "", "Windows 密码（已有账号留空复用；填 - 从标准输入读取）")
 	e.fs.Parse(args)
 
 	c, err := e.open()
@@ -514,10 +531,15 @@ func cmdCred(args []string) error {
 		t := table()
 		fmt.Fprintln(t, "ID\t适用于\tWindows 用户名\t版本\t更新时间\t自动改密")
 		for _, cr := range st.CredentialsOfServer(srv.ID) {
-			who := "默认（所有人）"
-			if u := st.UserByID(cr.UserID); u != nil {
-				who = u.Username
+			var users []string
+			for _, id := range cr.Bindings {
+				if id == "" {
+					users = append(users, "默认")
+				} else if u := st.UserByID(id); u != nil {
+					users = append(users, u.Username)
+				}
 			}
+			who := strings.Join(users, ", ")
 			rot := "-"
 			if cr.Pending != nil {
 				rot = fmt.Sprintf("进行中（已尝试 %d 次）", cr.Pending.Attempts)
@@ -535,9 +557,6 @@ func cmdCred(args []string) error {
 		if err != nil {
 			return err
 		}
-		if pass == "" {
-			return errors.New("缺少参数 -win-password")
-		}
 		cr, err := c.SetCredential(srv.ID, userID, *winUser, pass)
 		if err != nil {
 			return err
@@ -546,12 +565,12 @@ func cmdCred(args []string) error {
 			Detail: "Windows 账号 " + cr.Username, Operator: "cli"})
 		fmt.Printf("已保存（版本 %d）。\n", cr.Version)
 	case "del":
-		cr := st.CredentialFor(srv.ID, userID)
-		if cr == nil || cr.UserID != userID {
-			return errors.New("没有找到对应的账号")
-		}
+		var cr *store.Credential
 		if err := c.Store.Update(func(st *store.State) error {
-			st.RemoveCredential(cr.ID)
+			cr = st.CredentialFor(srv.ID, userID)
+			if cr == nil || !st.Unbind(cr, userID) {
+				return errors.New("没有找到对应的账号分配")
+			}
 			return nil
 		}); err != nil {
 			return err

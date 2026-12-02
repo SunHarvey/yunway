@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -140,11 +141,12 @@ func (h *Handler) ipOnly(next http.Handler) http.Handler {
 
 // req 是一次已登录请求的上下文。
 type req struct {
-	w      http.ResponseWriter
-	r      *http.Request
-	admin  *store.User
-	claims token.AccessClaims
-	ip     string
+	sessionWarning string
+	w              http.ResponseWriter
+	r              *http.Request
+	admin          *store.User
+	claims         token.AccessClaims
+	ip             string
 }
 
 type pageFunc func(x *req)
@@ -224,7 +226,7 @@ func (x *req) page(h *Handler, name, title, nav string, data any) {
 	q := x.r.URL.Query()
 	h.render(x.w, name, pageData{
 		Title: title, Nav: nav, Admin: x.admin, CSRF: h.c.Signer.CSRF(x.claims),
-		Flash: q.Get("ok"), FlashErr: q.Get("err"), Data: data,
+		Flash: q.Get("ok"), FlashErr: strings.TrimSpace(q.Get("err") + " " + x.sessionWarning), Data: data,
 	})
 }
 
@@ -428,23 +430,53 @@ type pendingView struct {
 	Error    string
 }
 
-func (h *Handler) onlineSessions() []sessionView {
+func (h *Handler) onlineSessions(x *req) []sessionView {
 	if h.c.Proxy == nil {
 		return nil
 	}
-	var out []sessionView
-	for _, s := range h.c.Proxy.Sessions() {
-		out = append(out, sessionView{ID: s.ID, Username: s.Username, ServerName: s.ServerName, ServerID: s.ServerID,
-			UserID: s.UserID, ClientIP: s.ClientIP, Start: s.Start})
+	list, err := h.c.Proxy.Sessions()
+	if err != nil {
+		h.c.Log.Error("查询在线会话失败", "err", err)
+		x.sessionWarning = "部分 Gate 进程未响应，在线会话列表可能不完整"
 	}
-	return out
+	return list
+}
+
+// 先记录禁连，再让拥有连接的进程断开，避免客户端在两个动作之间自动重连。
+func (h *Handler) disconnectUser(id, reason string, block time.Duration) (int, error) {
+	if h.c.Proxy == nil {
+		return 0, nil
+	}
+	sessions, err := h.c.Proxy.Sessions()
+	if block > 0 {
+		if err == nil && !slices.ContainsFunc(sessions, func(s proxy.OwnedSession) bool { return s.UserID == id }) {
+			return 0, nil
+		}
+		if err := h.c.BlockReconnect(id, "", block); err != nil {
+			return 0, err
+		}
+		// 把初次查询与禁连生效之间建立的会话也包括在内。
+		sessions, err = h.c.Proxy.Sessions()
+	}
+	var killed int
+	for _, s := range sessions {
+		if s.UserID != id {
+			continue
+		}
+		ok, e := h.c.Proxy.Kill(s, reason)
+		err = errors.Join(err, e)
+		if ok {
+			killed++
+		}
+	}
+	return killed, err
 }
 
 func (h *Handler) dashboard(x *req) {
 	st := h.c.Store.Snapshot()
 	d := dashboardData{
 		Users: len(st.Users), Servers: len(st.Servers),
-		Checks: h.c.SecurityCheck(), Sessions: h.onlineSessions(),
+		Checks: h.c.SecurityCheck(), Sessions: h.onlineSessions(x),
 	}
 	d.Online = len(d.Sessions)
 	d.Recent = h.readAudit(2, 15, nil)
@@ -544,11 +576,11 @@ func (h *Handler) userDetail(x *req) {
 		d.Servers = append(d.Servers, grantOption{Value: s.ID, Label: label, Checked: has(s.ID, "")})
 	}
 	for _, cr := range st.Credentials {
-		if cr.UserID == u.ID {
+		if slices.Contains(cr.Bindings, u.ID) {
 			d.Credentials = append(d.Credentials, userCredView{Server: st.ServerByID(cr.ServerID), Cred: cr})
 		}
 	}
-	for _, s := range h.onlineSessions() {
+	for _, s := range h.onlineSessions(x) {
 		if s.UserID == u.ID {
 			d.Sessions = append(d.Sessions, s)
 		}
@@ -582,11 +614,8 @@ func (h *Handler) userUpdate(x *req) {
 		name = u.Username
 		return nil
 	})
-	if err == nil && disabled && h.c.Proxy != nil {
-		n := h.c.Proxy.KillUser(id, "user_disabled")
-		if n > 0 {
-			h.c.BlockReconnect(id, "", 24*time.Hour)
-		}
+	if err == nil && disabled {
+		_, err = h.disconnectUser(id, "user_disabled", 24*time.Hour)
 	}
 	if err == nil {
 		h.audit2(x, core.AuditEntry{Action: "admin.user.update", UserID: id, Username: name,
@@ -688,11 +717,8 @@ func (h *Handler) userLogoutAll(x *req) {
 		return nil
 	})
 	killed := 0
-	if err == nil && h.c.Proxy != nil {
-		killed = h.c.Proxy.KillUser(id, "killed")
-		if killed > 0 {
-			h.c.BlockReconnect(id, "", 10*time.Minute)
-		}
+	if err == nil {
+		killed, err = h.disconnectUser(id, "killed", 10*time.Minute)
 	}
 	if err == nil {
 		h.audit2(x, core.AuditEntry{Action: "admin.user.logout_all", UserID: id, Username: name,
@@ -757,24 +783,18 @@ func (h *Handler) userDelete(x *req) {
 		}
 		st.Users = users
 		st.SetGrants(id, nil)
-		creds := st.Credentials[:0]
-		for _, c := range st.Credentials {
-			if c.UserID != id {
-				creds = append(creds, c)
-			}
+		for _, cr := range slices.Clone(st.Credentials) {
+			st.Unbind(cr, id)
 		}
-		st.Credentials = creds
 		return nil
 	})
 	if err != nil {
 		x.back("/admin/users/"+id, err, "")
 		return
 	}
-	if h.c.Proxy != nil {
-		h.c.Proxy.KillUser(id, "user_deleted")
-	}
+	_, err = h.disconnectUser(id, "user_deleted", 0)
 	h.audit2(x, core.AuditEntry{Action: "admin.user.delete", UserID: id, Username: name})
-	x.back("/admin/users", nil, "已删除用户 "+name)
+	x.back("/admin/users", err, "已删除用户 "+name)
 }
 
 // ---------- 服务器 ----------
@@ -840,7 +860,9 @@ func (h *Handler) serverDetail(x *req) {
 	}
 	d := serverDetailData{S: s, Groups: st.Groups(), Rotation: h.c.Cfg.Rotation.Interval.Duration > 0}
 	for _, cr := range st.CredentialsOfServer(s.ID) {
-		d.Credentials = append(d.Credentials, credView{C: cr, ForUser: st.UserByID(cr.UserID)})
+		for _, id := range cr.Bindings {
+			d.Credentials = append(d.Credentials, credView{C: cr, ForUser: st.UserByID(id)})
+		}
 	}
 	sort.Slice(d.Credentials, func(i, j int) bool { return d.Credentials[i].ForUser == nil && d.Credentials[j].ForUser != nil })
 	for _, u := range st.Users {
@@ -849,7 +871,7 @@ func (h *Handler) serverDetail(x *req) {
 			d.Granted = append(d.Granted, u)
 		}
 	}
-	for _, ss := range h.onlineSessions() {
+	for _, ss := range h.onlineSessions(x) {
 		if ss.ServerID == s.ID {
 			d.Sessions = append(d.Sessions, ss)
 		}
@@ -920,7 +942,9 @@ func (h *Handler) credentialDelete(x *req) {
 		if s := st.ServerByID(id); s != nil {
 			name = s.Name
 		}
-		st.RemoveCredential(cid)
+		if !st.Unbind(cr, x.r.PostForm.Get("user_id")) {
+			return store.ErrNotFound
+		}
 		return nil
 	})
 	if err == nil {
@@ -1007,15 +1031,7 @@ func (h *Handler) agentKeyDelete(x *req) {
 
 // ---------- 会话 ----------
 
-type sessionView struct {
-	ID         string
-	UserID     string
-	Username   string
-	ServerID   string
-	ServerName string
-	ClientIP   string
-	Start      time.Time
-}
+type sessionView = proxy.OwnedSession
 
 type sessionsData struct {
 	Online  []sessionView
@@ -1025,7 +1041,7 @@ type sessionsData struct {
 
 func (h *Handler) sessions(x *req) {
 	q := strings.TrimSpace(x.r.URL.Query().Get("q"))
-	d := sessionsData{Online: h.onlineSessions(), Query: q}
+	d := sessionsData{Online: h.onlineSessions(x), Query: q}
 	h.c.Sessions.ReadRecent(31, 300, func(raw []byte) bool {
 		var r proxy.SessionRecord
 		if err := jsonUnmarshal(raw, &r); err != nil {
@@ -1043,13 +1059,17 @@ func (h *Handler) sessions(x *req) {
 func (h *Handler) sessionKill(x *req) {
 	id := x.r.PathValue("id")
 	var target *sessionView
-	for _, s := range h.onlineSessions() {
+	for _, s := range h.onlineSessions(x) {
 		if s.ID == id {
 			s := s
 			target = &s
 		}
 	}
 	if target == nil || h.c.Proxy == nil {
+		if x.sessionWarning != "" {
+			x.back("/admin/sessions", errors.New(x.sessionWarning), "")
+			return
+		}
 		x.back("/admin/sessions", errors.New("会话已经结束"), "")
 		return
 	}
@@ -1057,9 +1077,19 @@ func (h *Handler) sessionKill(x *req) {
 	if x.r.PostForm.Get("block") == "0" {
 		minutes = 0
 	}
-	h.c.Proxy.Kill(id, "killed")
 	if minutes > 0 {
-		h.c.BlockReconnect(target.UserID, target.ServerID, time.Duration(minutes)*time.Minute)
+		if err := h.c.BlockReconnect(target.UserID, target.ServerID, time.Duration(minutes)*time.Minute); err != nil {
+			x.back("/admin/sessions", err, "")
+			return
+		}
+	}
+	killed, err := h.c.Proxy.Kill(*target, "killed")
+	if err != nil || !killed {
+		if err == nil {
+			err = errors.New("会话已经结束")
+		}
+		x.back("/admin/sessions", err, "")
+		return
 	}
 	h.audit2(x, core.AuditEntry{Action: "admin.session.kill", UserID: target.UserID, Username: target.Username,
 		ServerID: target.ServerID, ServerName: target.ServerName, Detail: fmt.Sprintf("会话 %s，禁止重连 %d 分钟", id, minutes)})
