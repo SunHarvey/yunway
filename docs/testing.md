@@ -35,8 +35,8 @@ powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
 ```
 
 - [x] 编译通过，没有警告（2026-12-01，Windows 11 + Build Tools 2022；修正了 `OnReceivedTSPublicKey` 的事件签名）
-- [x] `build.ps1` 打包通过，生成 `dist\Yunway-0.1.0.zip`
-- [x] 控件发出的令牌能被 Gate 识别并转发，并且经过客户端的本机 TLS 转发（`rdp-token-test.ps1` 全部通过）
+- [x] `build.ps1` 打包通过，生成 `dist\Yunway-0.1.0.zip`（2026-12-02 用 `-GateUrl` 打包，确认网关地址写进了 `Yunway.exe`）
+- [x] 控件发出的令牌能被 Gate 识别并转发，并且经过客户端的本机 TLS 转发（`rdp-token-test.ps1` 全部通过，2026-12-02 合入新界面后重新跑过）
 
 ## 第 3.5 步：后台联调（不需要界面）
 
@@ -44,14 +44,14 @@ powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
 
 ## 第 4 步：客户端基本功能（M3）
 
-- [ ] 登录时仅需输入云栈账号、密码及按需提示的验证码。主窗口按左侧分组显示已授权服务器
-- [ ] 双击服务器，**不输入密码**直接进入桌面（后台联调已验证连接代码自动填密码登录；界面上的双击待测）
+- [x] 登录时仅需输入云栈账号、密码及按需提示的验证码。主窗口按左侧分组显示已授权服务器（2026-12-03，公网上的 Gate）
+- [x] 双击服务器，**不输入密码**直接进入桌面（2026-12-03：Windows 电脑上的客户端经阿里云上的 Gate 连阿里云 Windows Server；Gate 审计依次记录登录、取账号、领令牌、会话开始，会话经过外层 TLS）
 - [x] 第一次连接后，控制台服务器页面出现"证书公钥指纹"，和在 Windows 上按 [运维手册](operations.md) 算出来的一致（后台联调）
 - [x] 再次连接不弹证书警告，可以正常进入（后台联调）
 - [x] 用 `yunway-gate server edit -pubkey` 把记录的指纹改错：客户端提示"证书和以前记录的不一致"，不发起连接；Gate 写审计并告警（后台联调）
-- [ ] 在 Gate 上运行 `yunway-gate server probe -name 测试服务器`，显示 NLA 和证书指纹
+- [x] 在 Gate 上运行 `yunway-gate server probe -name 测试服务器`，显示 NLA 和证书指纹（2026-12-02，Linux 上的 Gate；指纹和从外部独立探测的一致）
 - [ ] Windows 关掉 NLA（"仅允许运行使用网络级别身份验证…"取消勾选）后连接，客户端提示"没有开启网络级身份验证"；测完恢复
-- [ ] 使用上面的 `rdp-token-test.ps1` 验证客户端发出的令牌格式；在 Gate 日志里检查是否出现 `no_token`
+- [x] 使用上面的 `rdp-token-test.ps1` 验证客户端发出的令牌格式；在 Gate 日志里检查是否出现 `no_token`（Windows 11 虚拟机上通过，Gate 识别出令牌并转发）
 
 ## 第 5 步：客户端完善功能（M4）
 
@@ -79,8 +79,8 @@ powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
 
 ## 第 7 步：安全检查
 
-- [ ] `yunway-gate check` 没有"失败"项
+- [x] `yunway-gate check` 没有"失败"项（2026-12-02，测试环境；剩下的警告是没配告警机器人、账号没开二次验证）
 - [ ] 从非办公网络访问 `/admin/` 返回 404
 - [ ] 连续输错 5 次密码后账号被锁定 15 分钟
 
-测试中遇到的问题，把客户端日志（帮助 → 打开日志目录）和 Gate 日志（`journalctl -u yunway-gate@a --since "10 min ago"`）一起记下来，方便定位。
+测试中遇到的问题，把客户端日志（关于 → 打开日志目录）和 Gate 日志（`journalctl -u yunway-gate@a --since "10 min ago"`）一起记下来，方便定位。
