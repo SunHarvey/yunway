@@ -17,5 +17,8 @@ state.json.*
 # Windows 上运行 rdp-token-test.ps1 用的 Gate（在 Mac 上交叉编译后拷过去）
 /client/check/windows/yunway-gate.exe
 
+# 本机记录的测试环境信息（服务器地址等，仓库是公开的，不提交）
+/local/
+
 # macOS
 .DS_Store

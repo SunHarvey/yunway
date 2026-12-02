@@ -92,11 +92,11 @@ $cert = Get-ChildItem 'Cert:\LocalMachine\Remote Desktop', 'Cert:\LocalMachine\M
 
 指纹算的是证书里的公钥，不是整张证书：Windows 自签名的远程桌面证书大约半年自动续期一次，续期通常沿用原来的密钥，指纹不变。如果续期后真的变了（会收到告警），按上面核对后更新即可。
 
-这个核对发生在发连接令牌之前，和真正的远程桌面连接不是同一条 TCP 连接，所以挡不住"只放过 Gate 的核对、专门拦截真实会话"的中间人。这一段还有第二道保护：Gate 要求 Windows 使用网络级身份验证（`security.require_nla`），NLA 会把登录过程和 Windows 的证书公钥绑定，冒充者拿不到 Windows 密码。Gate 到 Windows 之间仍建议走内网或专线。
+这个核对发生在发连接令牌之前，和真正的远程桌面连接不是同一条 TCP 连接，所以挡不住"只放过 Gate 的核对、专门拦截真实会话"的中间人。这一段还有第二道保护：Gate 要求 Windows 使用网络级身份验证（`security.require_nla`），NLA 会把登录过程和 Windows 的证书公钥绑定，冒充者拿不到 Windows 密码。Gate 到 Windows 之间能走内网就走内网；只能走公网的服务器，3389 一定要只放行 Gate 的公网出口 IP，并且不能关闭 NLA。
 
 ## 安全检查清单
 
-- [ ] 所有 Windows 服务器的 3389 只允许 Gate 内网 IP 访问，并开启了网络级身份验证（NLA）
+- [ ] 所有 Windows 服务器的 3389 只允许 Gate 访问（同一个 VPC 的放行 Gate 内网 IP，走公网的放行 Gate 公网出口 IP），并开启了网络级身份验证（NLA）
 - [ ] `proxy.allow_plain_rdp` 为 false（只在测试时临时打开）
 - [ ] `admin.allowed_cidrs` 只包含办公网络
 - [ ] 所有管理员已开启二次验证，建议使用者也开启
@@ -111,12 +111,12 @@ $cert = Get-ChildItem 'Cert:\LocalMachine\Remote Desktop', 'Cert:\LocalMachine\M
 | 现象 | 排查 |
 |---|---|
 | 客户端连不上 Gate | 安全组是否放行 443；证书是否有效；`curl https://gate.example.com/healthz` 应返回 ok |
-| 能登录但连不上服务器 | 安全组是否放行 13389；Gate 日志里有没有"拒绝连接"或"连接 Windows 失败"；Windows 的 3389 是否允许 Gate 内网 IP |
+| 能登录但连不上服务器 | 安全组是否放行 13389；Gate 日志里有没有"拒绝连接"或"连接 Windows 失败"；Windows 的 3389 是否放行了 Gate（走内网的看 Gate 内网 IP，走公网的看 Gate 公网出口 IP） |
 | 日志显示 `no_token` | 客户端没有带令牌，可能是直接用 mstsc 连了代理端口 |
 | 日志显示 `plain_rdp_disabled` | 有人不加外层 TLS 直接用 RDP 连代理端口（mstsc 或扫描）。云栈客户端不会这样连，旧版客户端需要升级 |
 | 日志显示 `nla_required` / 客户端提示"没有开启网络级身份验证" | 在 Windows 的"系统属性 → 远程"里勾选"仅允许运行使用网络级别身份验证的远程桌面的计算机连接"。确实不能开启时可以把 `security.require_nla` 设为 false（不推荐） |
 | 客户端提示"证书和以前记录的不一致" | 见上面"核对服务器证书指纹" |
-| 客户端提示"Gate 连不上服务器" | Gate 领令牌前要先连一次 Windows：检查 Windows 是否开机、3389 是否允许 Gate 内网 IP、远程桌面服务是否开启；`server probe` 可以直接看到错误 |
+| 客户端提示"Gate 连不上服务器" | Gate 领令牌前要先连一次 Windows：检查 Windows 是否开机、3389 是否放行了 Gate 的内网或公网出口 IP、远程桌面服务是否开启；`server probe` 可以直接看到错误 |
 | 客户端提示"Gate 代理端口出示的证书和 Gate 接口给出的不一致" | 使用者和 Gate 之间有设备在拦截 TLS（例如公司或酒店的上网行为管理）。换个网络试试；如果只是刚替换了代理证书，重试一次即可 |
 | 日志显示 `令牌与客户端 IP 不匹配` | 使用者的网络出口 IP 会变（多出口 NAT）。可以把 `proxy.skip_client_ip_check` 设为 true |
 | 日志显示 `令牌已过期` | 客户端领令牌后超过 60 秒才连接，检查网络延迟或调大 `security.conn_token_ttl` |

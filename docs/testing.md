@@ -5,7 +5,7 @@
 ## 准备
 
 - 一台 Gate（Linux，按 [部署说明](deploy.md) 安装）。
-- 一台目标 Windows Server，与 Gate 在同一 VPC，3389 只放行 Gate 内网 IP。
+- 目标 Windows Server：至少一台和 Gate 在同一个 VPC（走内网，3389 只放行 Gate 内网 IP），最好再有一台走公网（3389 只放行 Gate 公网出口 IP），两种连接方式都测到。第 5 步要同时开多个标签，需要的服务器数量见第 5 步。
 - 一台 Windows 10/11 开发机，装好 Visual Studio 2022。
 
 ## 第 1 步：令牌格式（M0）

@@ -398,7 +398,7 @@ func cmdServer(args []string) error {
 	e := newFlags("server "+sub, "")
 	name := e.fs.String("name", "", "服务器名称（edit/del 时也可以填 ID）")
 	newName := e.fs.String("rename", "", "新名称（edit 时使用）")
-	addr := e.fs.String("address", "", "内网地址，例如 172.16.0.10:3389（不写端口时默认 3389）")
+	addr := e.fs.String("address", "", "Windows 的地址：和 Gate 在同一 VPC 时填内网 IP，否则填公网 IP，例如 172.16.0.10:3389（不写端口时默认 3389）")
 	group := e.fs.String("group", "", "分组")
 	desc := e.fs.String("desc", "", "说明")
 	pubkey := e.fs.String("pubkey", "", "edit 时手动设置证书公钥指纹（64 位十六进制，可从 server probe 得到）；填 reset 表示清除、下次连接时重新记录")

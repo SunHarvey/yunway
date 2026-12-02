@@ -18,7 +18,7 @@ GOOS=linux GOARCH=amd64 go build -o yunway-gate ./cmd/yunway-gate
 
 ## 2. 阿里云环境
 
-1. **Gate 服务器**：2 核 4G 足够，系统用 Linux（Alibaba Cloud Linux、Ubuntu、Rocky 都可以）。**和各台 Windows 服务器放在同一个专有网络（VPC）里**，Gate 通过内网连接 Windows。
+1. **Gate 服务器**：2 核 4G 足够，系统用 Linux（Alibaba Cloud Linux、Ubuntu、Rocky 都可以）。Windows 服务器能和 Gate 放在同一个专有网络（VPC）的尽量放在一起，Gate 走内网连接；不在同一个 VPC 的（其他地域、其他账号或其他云上的服务器），Gate 走公网连接，见第 3 条。
 2. **Gate 的安全组**（入方向）：
 
    | 端口 | 来源 | 用途 |
@@ -27,7 +27,14 @@ GOOS=linux GOARCH=amd64 go build -o yunway-gate ./cmd/yunway-gate
    | 13389 | 同上 | RDP 代理 |
    | 22 | 仅管理员 IP | 运维 |
 
-3. **Windows 服务器的安全组**（入方向）：3389 只放行 Gate 的**内网 IP**。建议先保留一个临时的管理员入口，等 M1 验证通过后再删掉。
+3. **Windows 服务器的安全组**（入方向）：3389 **只放行 Gate**。建议先保留一个临时的管理员入口，等 M1 验证通过后再删掉。
+
+   | Windows 在哪 | 控制台里填的地址 | 3389 放行 |
+   |---|---|---|
+   | 和 Gate 同一个 VPC | Windows 的内网 IP | Gate 的内网 IP |
+   | 不在同一个 VPC | Windows 的公网 IP | Gate 的公网出口 IP（Gate 的公网 IP 或弹性公网 IP；经 NAT 网关出网时填 SNAT 的 IP） |
+
+   走公网时，Gate 到 Windows 这一段由两道保护兜底：Gate 每次发连接令牌前核对 Windows 证书的公钥指纹；Gate 要求 NLA，NLA 把登录过程和 Windows 的证书绑定，中间人拿不到 Windows 密码。所以走公网的服务器**必须开启 NLA**，3389 也一定要只放行 Gate，不能对所有 IP 开放。远程画面从 Windows 经 Gate 发给使用者，走公网的 Windows 自己的公网出方向带宽也要按第 5 条估算。
 4. **域名和证书**：准备一个域名（例如 `gate.example.com`）解析到 Gate 的公网 IP，申请 HTTPS 证书（阿里云免费证书或 Let's Encrypt 都可以）。
 5. **公网带宽**：按同时在线人数估算，1～2 人 3～5 Mbps，3～5 人约 10 Mbps，10 人约 20 Mbps。
 

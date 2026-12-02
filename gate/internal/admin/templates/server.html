@@ -57,7 +57,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>名称<input name="name" value="{{$s.Name}}" required maxlength="100"></label>
     <label>分组<input name="group" value="{{$s.Group}}" list="groups"></label>
-    <label>内网地址<input name="address" value="{{$s.Address}}" required></label>
+    <label>地址<input name="address" value="{{$s.Address}}" required></label>
     <label>说明<input name="description" value="{{$s.Description}}"></label>
     <p class="muted">修改地址会清空公钥指纹。</p>
     <button>保存</button>

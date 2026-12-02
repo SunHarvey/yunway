@@ -1,7 +1,7 @@
 {{define "content"}}
 <h1>服务器</h1>
 <table>
-  <tr><th>名称</th><th>分组</th><th>内网地址</th><th>Windows 账号</th><th>可访问用户</th><th>公钥指纹</th><th>改密代理</th></tr>
+  <tr><th>名称</th><th>分组</th><th>地址</th><th>Windows 账号</th><th>可访问用户</th><th>公钥指纹</th><th>改密代理</th></tr>
   {{range .Data.Rows}}
   <tr>
     <td><a href="/admin/servers/{{.S.ID}}">{{.S.Name}}</a></td>
@@ -19,7 +19,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>名称<input name="name" required maxlength="100" placeholder="例如 生产-Web01"></label>
   <label>分组<input name="group" list="groups" placeholder="例如 生产"></label>
-  <label>内网地址<input name="address" required placeholder="例如 172.16.0.10 或 172.16.0.10:3389"></label>
+  <label>地址<input name="address" required placeholder="同一 VPC 填内网 IP，否则填公网 IP，例如 172.16.0.10:3389"></label>
   <label>说明<input name="description"></label>
   <div><button class="primary">添加</button></div>
   <datalist id="groups">{{range .Data.Groups}}<option value="{{.}}">{{end}}</datalist>

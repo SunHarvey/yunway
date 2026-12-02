@@ -27,7 +27,7 @@ type Target struct {
 	Username   string
 	ServerID   string
 	ServerName string
-	Address    string // Windows 内网地址
+	Address    string // Windows 地址（同一 VPC 用内网 IP，否则用公网 IP）
 }
 
 // Authorizer 校验令牌并返回连接目标。
