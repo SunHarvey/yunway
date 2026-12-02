@@ -9,6 +9,16 @@ namespace Yunway.Client.Services
     /// <summary>程序信息。</summary>
     public static class AppInfo
     {
+        public static string BundledGateUrl
+        {
+            get
+            {
+                foreach (AssemblyMetadataAttribute item in typeof(AppInfo).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false))
+                    if (item.Key == "YunwayGateUrl") return ApiClient.NormalizeBaseUrl(item.Value);
+                throw new InvalidOperationException("安装包缺少网关地址，请联系管理员重新打包。");
+            }
+        }
+
         public static string Version
         {
             get
@@ -51,8 +61,10 @@ namespace Yunway.Client.Services
     [DataContract]
     public sealed class AppSettings
     {
-        [DataMember(Name = "gate_url")] public string GateUrl { get; set; }
         [DataMember(Name = "last_username")] public string LastUsername { get; set; }
+
+        [DataMember(Name = "recent_owner", EmitDefaultValue = false)] public string RecentOwner { get; set; }
+        [DataMember(Name = "recent_server", EmitDefaultValue = false)] public string RecentServer { get; set; }
 
         /// <summary>电脑无操作多少分钟后锁定云栈（0 表示不锁定）。</summary>
         [DataMember(Name = "idle_lock_minutes")] public int IdleLockMinutes { get; set; }
@@ -99,7 +111,6 @@ namespace Yunway.Client.Services
         {
             return new AppSettings
             {
-                GateUrl = "",
                 LastUsername = "",
                 IdleLockMinutes = 15,
                 BackgroundDisconnectMinutes = 10,

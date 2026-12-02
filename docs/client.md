@@ -2,6 +2,8 @@
 
 Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使用 Windows 自带的远程桌面控件（mstscax.dll），显示效果和 mstsc 一致。
 
+[客户端设计预览](design/client.html)包含七个窗口和模拟会话，可下载后在浏览器中打开。
+
 ## 运行要求
 
 - Windows 10（1903 及以上）或 Windows 11，自带 .NET Framework 4.8，不需要另外安装运行环境。
@@ -11,10 +13,10 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 
 需要 Windows，以及 Visual Studio 2022（勾选".NET 桌面开发"）或 Build Tools 2022（勾选".NET 桌面生成工具"，并包含 .NET Framework 4.8 目标包和 SDK）。远程桌面控件的引用需要完整版 MSBuild 和 SDK 里的 `AxImp.exe`，`dotnet build` 不支持。
 
-- 用 Visual Studio 打开 `client/Yunway.Client.sln`，按 F5 运行。
-- 打包发布：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号.zip`。
+- 用 Visual Studio 打开 `client/Yunway.Client.sln`，按 F5 运行。Debug 默认连接本机调试网关 `http://127.0.0.1:18443`。
+- 打包发布：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1 -GateUrl https://gate.example.com`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号.zip`。
 
-已在 Windows 11 + Build Tools 2022（17.14）上编译和打包通过，没有警告。从 mstscax.dll 生成互操作程序集时 MSBuild 会对 `get_UIParentWindowHandle` 报几十条 MSB3305，属正常情况，项目里已用 `ResolveComReferenceSilent` 关掉。
+将示例地址换成部署的 Gate 地址，可包含端口。发布时网关会编译进 EXE。直接编译 Release 时，用 MSBuild 参数 `/p:YunwayGateUrl=https://gate.example.com` 指定地址。从 mstscax.dll 生成互操作程序集时 MSBuild 会对 `get_UIParentWindowHandle` 报几十条 MSB3305，属正常情况，项目里已用 `ResolveComReferenceSilent` 关掉。
 
 注意 `OnReceivedTSPublicKey` 事件：接口里的 `pfContinueLogon` 是 `[out, retval]`，生成的互操作程序集把它变成了事件处理函数的**返回值**（返回 true 继续登录），事件参数里只有 `publicKey`。
 
@@ -52,9 +54,11 @@ client/check/check.sh
 
 ## 使用
 
-1. 首次打开填写服务器地址（例如 `https://gate.example.com`）、用户名、密码；开启了二次验证的账号还要填 6 位验证码。
-2. 左侧是有权限的服务器，按分组显示，顶部可以搜索。双击（或选中后按回车）连接，不需要输入 Windows 密码。
+1. 打开客户端后输入云栈账号和密码。启用了二次验证的账号按提示输入 6 位验证码。
+2. 在左侧「主窗口」选择分组，在右侧搜索已授权的服务器。双击服务器或选中后按回车即可连接；「最近连接」可重新打开上次使用的服务器。
 3. 每台服务器一个标签页。右键标签可以重新连接、断开、全屏、关闭；中键点击标签直接关闭。
+
+左侧「设置」「关于」在当前窗口中打开。「锁定」和「重新登录」保留已有远程会话。「切换账号」会先确认退出登录，再回到登录窗口。
 
 快捷键：F5 刷新列表，F11 全屏，Ctrl+W 关闭标签，Ctrl+L 立即锁定。
 
@@ -75,7 +79,7 @@ client/check/check.sh
 
 | 文件 | 内容 |
 |---|---|
-| `settings.json` | 服务器地址、上次的用户名、设置（不含密码） |
+| `settings.json` | 上次的用户名、最近连接的服务器标识和偏好设置（不含密码）。旧版本的 `gate_url` 会被忽略 |
 | `cred-*.dat` | 控制台下发的 Windows 账号，用 Windows DPAPI 加密，只有当前 Windows 用户能解密 |
 | `logs\日期.log` | 客户端日志（不含密码），保留 30 天 |
 

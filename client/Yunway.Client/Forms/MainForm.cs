@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
@@ -11,7 +10,7 @@ using Yunway.Client.Services;
 
 namespace Yunway.Client.Forms
 {
-    /// <summary>主窗口：左边是服务器列表，右边是远程桌面标签页。</summary>
+    /// <summary>主窗口：左侧导航，右侧工作区和已打开的远程桌面。</summary>
     public sealed class MainForm : Form
     {
         private static readonly TimeSpan SyncInterval = TimeSpan.FromMinutes(5);
@@ -21,9 +20,13 @@ namespace Yunway.Client.Forms
         private readonly CredentialStore _creds;
         private readonly SyncService _sync;
 
-        private readonly SplitContainer _split;
-        private readonly TextBox _search;
-        private readonly TreeView _tree;
+        private readonly Panel _shell;
+        private readonly Panel _content;
+        private readonly NavigationRail _rail;
+        private readonly ServerWorkspace _workspace;
+        private readonly TabPage _home;
+        private Control _secondary;
+        private readonly string _recentOwner;
         private readonly TabControl _tabs;
         private readonly ContextMenuStrip _tabMenu;
         private readonly ToolStripStatusLabel _userLabel;
@@ -32,7 +35,6 @@ namespace Yunway.Client.Forms
         private readonly Timer _syncTimer;
         private readonly Timer _idleTimer;
 
-        private List<ServerItem> _servers = new List<ServerItem>();
         private bool _locked;
         private bool _reloginShowing;
         private bool _forceClose;
@@ -57,59 +59,20 @@ namespace Yunway.Client.Forms
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
 
-            // 菜单
-            var menu = new MenuStrip();
-            var mApp = new ToolStripMenuItem("云栈(&Y)");
-            mApp.DropDownItems.Add(new ToolStripMenuItem("刷新服务器列表", null, async (s, e) => await RefreshServersAsync(true)) { ShortcutKeys = Keys.F5 });
-            mApp.DropDownItems.Add(new ToolStripMenuItem("设置…", null, (s, e) => ShowSettings()));
-            mApp.DropDownItems.Add(new ToolStripMenuItem("立即锁定", null, (s, e) => { var _ = LockAsync(); }) { ShortcutKeys = Keys.Control | Keys.L });
-            mApp.DropDownItems.Add(new ToolStripSeparator());
-            mApp.DropDownItems.Add(new ToolStripMenuItem("退出登录", null, async (s, e) => await LogoutAsync()));
-            mApp.DropDownItems.Add(new ToolStripMenuItem("退出", null, (s, e) => Close()));
-            var mSession = new ToolStripMenuItem("会话(&S)");
-            mSession.DropDownItems.Add(new ToolStripMenuItem("全屏", null, (s, e) => { var t = CurrentTab(); if (t != null) t.ToggleFullScreen(); }) { ShortcutKeys = Keys.F11 });
-            mSession.DropDownItems.Add(new ToolStripMenuItem("重新连接", null, async (s, e) => { var t = CurrentTab(); if (t != null) await t.ConnectAsync(); }));
-            mSession.DropDownItems.Add(new ToolStripMenuItem("断开", null, (s, e) => { var t = CurrentTab(); if (t != null) t.Disconnect(false); }));
-            mSession.DropDownItems.Add(new ToolStripMenuItem("关闭标签", null, (s, e) => CloseTab(_tabs.SelectedTab)) { ShortcutKeys = Keys.Control | Keys.W });
-            var mHelp = new ToolStripMenuItem("帮助(&H)");
-            mHelp.DropDownItems.Add(new ToolStripMenuItem("打开日志目录", null, (s, e) => OpenFolder(System.IO.Path.Combine(AppInfo.DataDir, "logs"))));
-            mHelp.DropDownItems.Add(new ToolStripMenuItem("关于云栈", null, (s, e) => MessageBox.Show(this,
-                "云栈 " + AppInfo.Version + "\n服务器：" + _api.BaseUrl, "关于", MessageBoxButtons.OK, MessageBoxIcon.Information)));
-            menu.Items.Add(mApp);
-            menu.Items.Add(mSession);
-            menu.Items.Add(mHelp);
-            MainMenuStrip = menu;
-
-            // 左侧：搜索 + 服务器树
-            _search = new TextBox { Dock = DockStyle.Top };
-            SetCue(_search, "搜索服务器");
-            _search.TextChanged += (s, e) => BuildTree();
-            _search.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter) { OpenSelectedOrFirst(); e.SuppressKeyPress = true; }
-                else if (e.KeyCode == Keys.Down) { _tree.Focus(); }
-            };
-            _tree = new TreeView
-            {
-                Dock = DockStyle.Fill,
-                HideSelection = false,
-                ShowLines = false,
-                FullRowSelect = true,
-                ItemHeight = 26,
-                BorderStyle = BorderStyle.None,
-            };
-            _tree.NodeMouseDoubleClick += (s, e) => { var srv = e.Node.Tag as ServerItem; if (srv != null) { var _ = OpenServerAsync(srv); } };
-            _tree.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { OpenSelectedOrFirst(); e.SuppressKeyPress = true; } };
-            var tip = new ToolTip();
-            _tree.NodeMouseHover += (s, e) =>
-            {
-                var srv = e.Node.Tag as ServerItem;
-                tip.SetToolTip(_tree, srv != null && !string.IsNullOrEmpty(srv.Description) ? srv.Description : "");
-            };
-            _tree.ShowNodeToolTips = false;
-
-            // 右侧：标签页
-            _tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(14, 5) };
+            BackColor = Color.White;
+            ForeColor = Ui.Ink;
+            _recentOwner = api.BaseUrl + "/" + api.User.Id;
+            _shell = new Panel { Dock = DockStyle.Fill };
+            _content = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+            _rail = new NavigationRail(Destination.Home, api.User.DisplayName ?? api.User.Username, true);
+            _rail.Navigate += Navigate;
+            _workspace = new ServerWorkspace(_rail.Groups);
+            _workspace.Connect += async server => await OpenServerAsync(server);
+            _workspace.RefreshRequested += async () => await RefreshServersAsync(true);
+            _home = new TabPage("服务器");
+            _home.Controls.Add(_workspace);
+            _tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(14, 5), ShowToolTips = true };
+            _tabs.TabPages.Add(_home);
             _tabs.SelectedIndexChanged += OnTabChanged;
             _tabs.MouseUp += OnTabsMouseUp;
             _tabMenu = new ContextMenuStrip();
@@ -118,24 +81,9 @@ namespace Yunway.Client.Forms
             _tabMenu.Items.Add("全屏", null, (s, e) => { var t = TabFromMenu(); if (t != null) t.ToggleFullScreen(); });
             _tabMenu.Items.Add(new ToolStripSeparator());
             _tabMenu.Items.Add("关闭", null, (s, e) => CloseTab(_tabMenu.Tag as TabPage));
-
-            var welcome = new Label
-            {
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = Color.DimGray,
-                Font = new Font("Microsoft YaHei UI", 12F),
-                Text = "双击左侧的服务器开始连接\n\n快捷键：F5 刷新列表　F11 全屏　Ctrl+W 关闭标签　Ctrl+L 锁定",
-            };
-
-            _split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
-            _split.Panel1.Controls.Add(_tree);
-            _split.Panel1.Controls.Add(_search);
-            _split.Panel2.Controls.Add(_tabs);
-            _split.Panel2.Controls.Add(welcome);
-            _tabs.ControlAdded += (s, e) => { welcome.Visible = _tabs.TabCount == 0; _tabs.Visible = _tabs.TabCount > 0; };
-            _tabs.ControlRemoved += (s, e) => BeginInvoke(new Action(() => { welcome.Visible = _tabs.TabCount == 0; _tabs.Visible = _tabs.TabCount > 0; }));
-            _tabs.Visible = false;
+            _content.Controls.Add(_tabs);
+            _shell.Controls.Add(_content);
+            _shell.Controls.Add(_rail);
 
             // 状态栏
             var status = new StatusStrip();
@@ -147,8 +95,7 @@ namespace Yunway.Client.Forms
             status.Items.Add(_syncLabel);
             status.Items.Add(_updateLabel);
 
-            Controls.Add(_split);
-            Controls.Add(menu);
+            Controls.Add(_shell);
             Controls.Add(status);
 
             _syncTimer = new Timer { Interval = (int)SyncInterval.TotalMilliseconds };
@@ -160,11 +107,10 @@ namespace Yunway.Client.Forms
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            try { _split.SplitterDistance = 260; } catch (InvalidOperationException) { }
             _syncTimer.Start();
             _idleTimer.Start();
             await RefreshServersAsync(true);
-            _search.Focus();
+            if (!IsDisposed && _tabs.SelectedTab == _home) _workspace.FocusSearch();
         }
 
         // ---------------- 服务器列表 ----------------
@@ -174,9 +120,10 @@ namespace Yunway.Client.Forms
             try
             {
                 _syncLabel.Text = "正在同步…";
-                _servers = await _sync.RefreshAsync();
-                BuildTree();
-                _syncLabel.Text = string.Format("{0} 台服务器，同步于 {1:HH:mm}", _servers.Count, _sync.LastSync);
+                var servers = await _sync.RefreshAsync();
+                if (IsDisposed || Disposing) return;
+                _workspace.SetServers(servers, _settings.RecentOwner == _recentOwner ? _settings.RecentServer : null);
+                _syncLabel.Text = string.Format("{0} 台服务器，同步于 {1:HH:mm}", servers.Count, _sync.LastSync);
                 var v = _sync.ClientVersion;
                 if (v != null && AppInfo.IsNewer(v.LatestVersion, AppInfo.Version))
                 {
@@ -197,58 +144,81 @@ namespace Yunway.Client.Forms
             }
         }
 
-        private void BuildTree()
+        private async void Navigate(Destination page)
         {
-            string q = _search.Text.Trim();
-            var selected = _tree.SelectedNode != null ? _tree.SelectedNode.Tag as ServerItem : null;
-            _tree.BeginUpdate();
-            _tree.Nodes.Clear();
-            var groups = new Dictionary<string, TreeNode>();
-            TreeNode toSelect = null;
-            foreach (var s in _servers)
+            if (_locked || _reloginShowing) return;
+            switch (page)
             {
-                if (q.Length > 0 &&
-                    s.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    (s.Group ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    (s.Description ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
-                    continue;
-                string g = string.IsNullOrEmpty(s.Group) ? "未分组" : s.Group;
-                TreeNode gn;
-                if (!groups.TryGetValue(g, out gn))
-                {
-                    gn = new TreeNode(g) { ForeColor = Color.DimGray };
-                    groups[g] = gn;
-                    _tree.Nodes.Add(gn);
-                }
-                var label = s.HasCredential ? s.Name : s.Name + "（未配置账号）";
-                var n = new TreeNode(label) { Tag = s };
-                if (!s.HasCredential) n.ForeColor = Color.Gray;
-                gn.Nodes.Add(n);
-                if (selected != null && selected.Id == s.Id) toSelect = n;
+                case Destination.Home: ShowWorkspace(); break;
+                case Destination.Login: await LogoutAsync(); break;
+                case Destination.Connect:
+                    if (CurrentTab() != null) { CurrentTab().FocusSession(); break; }
+                    ShowWorkspace();
+                    _workspace.ConnectSelection();
+                    break;
+                case Destination.Settings: ShowSecondary(new SettingsView(_settings, ReturnToTabs), page); break;
+                case Destination.Lock: await LockAsync(); break;
+                case Destination.Relogin: await ReloginAsync(); break;
+                case Destination.About:
+                    var about = new SkyPanel { Dock = DockStyle.Fill, Padding = new Padding(32) };
+                    var info = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown,
+                        BackColor = Color.Transparent, WrapContents = false };
+                    info.Controls.Add(new Label { Text = "云栈", AutoSize = true, Font = Ui.TitleFont, BackColor = Color.Transparent });
+                    info.Controls.Add(new Label { Text = "Windows 远程桌面客户端  ·  " + AppInfo.Version, AutoSize = true, BackColor = Color.Transparent });
+                    info.Controls.Add(new Label { Text = "当前网关  " + _api.BaseUrl, AutoSize = true, BackColor = Color.Transparent });
+                    var logs = Ui.Button("打开日志目录");
+                    logs.Click += (s,e) => OpenFolder(System.IO.Path.Combine(AppInfo.DataDir, "logs"));
+                    info.Controls.Add(logs);
+                    about.Controls.Add(info);
+                    ShowSecondary(about, page);
+                    break;
             }
-            _tree.ExpandAll();
-            if (toSelect != null) _tree.SelectedNode = toSelect;
-            _tree.EndUpdate();
         }
 
-        private void OpenSelectedOrFirst()
+        private void ShowSecondary(Control view, Destination page)
         {
-            var srv = _tree.SelectedNode != null ? _tree.SelectedNode.Tag as ServerItem : null;
-            if (srv == null)
+            if (_secondary != null) _secondary.Dispose();
+            _secondary = view;
+            _tabs.Visible = false;
+            _content.Controls.Add(view);
+            view.BringToFront();
+            OnTabChanged(this, EventArgs.Empty);
+            _rail.Groups.Visible = false;
+            _rail.SelectPage(page);
+        }
+
+        private void ShowWorkspace()
+        {
+            _tabs.SelectedTab = _home;
+            ReturnToTabs();
+            _workspace.FocusSearch();
+        }
+
+        private void ReturnToTabs()
+        {
+            if (_secondary != null) { _secondary.Dispose(); _secondary = null; }
+            _tabs.Visible = true;
+            OnTabChanged(this, EventArgs.Empty);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_locked || _reloginShowing) return base.ProcessCmdKey(ref msg, keyData);
+            switch (keyData)
             {
-                foreach (TreeNode g in _tree.Nodes)
-                {
-                    if (g.Nodes.Count > 0) { srv = g.Nodes[0].Tag as ServerItem; break; }
-                }
+                case Keys.F5: _ = RefreshServersAsync(true); return true;
+                case Keys.Control | Keys.L: Navigate(Destination.Lock); return true;
+                case Keys.F11: var tab = CurrentTab(); if (tab != null) tab.ToggleFullScreen(); return true;
+                case Keys.Control | Keys.W: if (_secondary != null) ShowWorkspace(); else CloseTab(_tabs.SelectedTab); return true;
             }
-            if (srv != null) { var _ = OpenServerAsync(srv); }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         // ---------------- 标签页 ----------------
 
         private RdpTab CurrentTab()
         {
-            return _tabs.SelectedTab != null && _tabs.SelectedTab.Controls.Count > 0 ? _tabs.SelectedTab.Controls[0] as RdpTab : null;
+            return _secondary == null ? TabOf(_tabs.SelectedTab) : null;
         }
 
         private static RdpTab TabOf(TabPage page)
@@ -299,16 +269,28 @@ namespace Yunway.Client.Forms
                 default: prefix = "○ "; break;
             }
             page.Text = prefix + tab.Server.Name;
+            if (tab.State == RdpState.Connected && (_settings.RecentOwner != _recentOwner || _settings.RecentServer != tab.Server.Id))
+            {
+                _settings.RecentOwner = _recentOwner;
+                _settings.RecentServer = tab.Server.Id;
+                _settings.Save();
+                _workspace.SetRecent(tab.Server.Id);
+            }
         }
 
         private void OnTabChanged(object sender, EventArgs e)
         {
+            if (_secondary == null)
+            {
+                _rail.Groups.Visible = _tabs.SelectedTab == _home;
+                _rail.SelectPage(_tabs.SelectedTab == _home ? Destination.Home : Destination.Connect);
+            }
+            var cur = CurrentTab();
             foreach (TabPage p in _tabs.TabPages)
             {
                 var t = TabOf(p);
-                if (t != null && p != _tabs.SelectedTab && t.LastActive == DateTime.MaxValue) t.LastActive = DateTime.Now;
+                if (t != null && t != cur && t.LastActive == DateTime.MaxValue) t.LastActive = DateTime.Now;
             }
-            var cur = CurrentTab();
             if (cur == null) return;
             cur.LastActive = DateTime.MaxValue; // 前台标签不算闲置
             if (cur.IdleDisconnected)
@@ -327,6 +309,7 @@ namespace Yunway.Client.Forms
             {
                 if (!_tabs.GetTabRect(i).Contains(e.Location)) continue;
                 var page = _tabs.TabPages[i];
+                if (page == _home) return;
                 if (e.Button == MouseButtons.Middle)
                 {
                     CloseTab(page);
@@ -342,7 +325,7 @@ namespace Yunway.Client.Forms
 
         private void CloseTab(TabPage page)
         {
-            if (page == null) return;
+            if (page == null || page == _home) return;
             var t = TabOf(page);
             if (t != null && t.State == RdpState.Connected &&
                 !Ui.Confirm(this, "关闭 " + t.Server.Name + " 的连接吗？\nWindows 上的程序会保留（断开而不是注销）。"))
@@ -370,7 +353,7 @@ namespace Yunway.Client.Forms
 
         private void OnIdleTick(object sender, EventArgs e)
         {
-            if (_locked) return;
+            if (_locked || _reloginShowing) return;
             if (_settings.IdleLockMinutes > 0 && IdleMonitor.IdleTime >= TimeSpan.FromMinutes(_settings.IdleLockMinutes))
             {
                 var _ = LockAsync();
@@ -384,7 +367,7 @@ namespace Yunway.Client.Forms
                 var t = TabOf(p);
                 if (t == null || t.State != RdpState.Connected) continue;
                 // 前台标签：窗口最小化后开始计时
-                DateTime since = p == _tabs.SelectedTab ? _minimizedAt : t.LastActive;
+                DateTime since = t == CurrentTab() ? _minimizedAt : t.LastActive;
                 if (since != DateTime.MaxValue && now - since >= limit)
                 {
                     Log.Write("后台闲置，自动断开 " + t.Server.Name);
@@ -395,16 +378,10 @@ namespace Yunway.Client.Forms
 
         private async Task LockAsync()
         {
-            if (_locked) return;
+            if (_locked || _reloginShowing) return;
             _locked = true;
             Log.Write("闲置锁定");
-            _split.Visible = false;
-            foreach (TabPage p in _tabs.TabPages)
-            {
-                var t = TabOf(p);
-                // 全屏状态下先退出全屏，锁定窗口才能显示在最前面
-                if (t != null) try { t.ExitFullScreen(); } catch (Exception) { }
-            }
+            HideWorkspaceForAuthentication();
             await Task.Yield();
             using (var f = new LoginForm(_settings, LoginMode.Unlock, _api))
             {
@@ -418,15 +395,27 @@ namespace Yunway.Client.Forms
                 }
             }
             _locked = false;
-            _split.Visible = true;
+            _shell.Visible = true;
             var cur = CurrentTab();
             if (cur != null) cur.FocusSession();
+        }
+
+        private void HideWorkspaceForAuthentication()
+        {
+            _shell.Visible = false;
+            foreach (TabPage p in _tabs.TabPages)
+            {
+                var t = TabOf(p);
+                // 全屏状态下先退出全屏，锁定窗口才能显示在最前面
+                if (t != null) try { t.ExitFullScreen(); } catch (Exception) { }
+            }
         }
 
         private async Task ReloginAsync()
         {
             if (_reloginShowing || _locked) return;
             _reloginShowing = true;
+            HideWorkspaceForAuthentication();
             try
             {
                 await Task.Yield();
@@ -439,6 +428,7 @@ namespace Yunway.Client.Forms
                         return;
                     }
                 }
+                _shell.Visible = true;
                 await RefreshServersAsync(false);
             }
             finally
@@ -456,11 +446,6 @@ namespace Yunway.Client.Forms
 
         // ---------------- 其他 ----------------
 
-        private void ShowSettings()
-        {
-            using (var f = new SettingsForm(_settings)) f.ShowDialog(this);
-        }
-
         private async Task LogoutAsync()
         {
             if (!Ui.Confirm(this, "退出登录会断开所有远程桌面，并删除本机保存的 Windows 账号。确定吗？")) return;
@@ -475,6 +460,7 @@ namespace Yunway.Client.Forms
         {
             foreach (var p in _tabs.TabPages.Cast<TabPage>().ToList())
             {
+                if (p == _home) continue;
                 _tabs.TabPages.Remove(p);
                 p.Dispose();
             }
@@ -492,6 +478,8 @@ namespace Yunway.Client.Forms
             _syncTimer.Stop();
             _idleTimer.Stop();
             _api.Unauthorized -= OnApiUnauthorized;
+            _tabs.SelectedIndexChanged -= OnTabChanged;
+            _tabMenu.Dispose();
             CloseAllTabs();
             base.OnFormClosing(e);
         }
@@ -512,13 +500,5 @@ namespace Yunway.Client.Forms
             catch (Exception ex) { Log.Write("打开目录失败: " + ex.Message); }
         }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
-
-        /// <summary>给文本框设置灰色提示文字。</summary>
-        private static void SetCue(TextBox box, string text)
-        {
-            box.HandleCreated += (s, e) => SendMessage(box.Handle, 0x1501 /* EM_SETCUEBANNER */, (IntPtr)1, text);
-        }
     }
 }

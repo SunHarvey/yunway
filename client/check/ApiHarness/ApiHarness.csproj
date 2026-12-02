@@ -29,4 +29,5 @@
     <Compile Include="$(ClientSrc)/Rdp/LoadBalanceInfo.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
+  <Import Project="../../Gateway.targets" />
 </Project>

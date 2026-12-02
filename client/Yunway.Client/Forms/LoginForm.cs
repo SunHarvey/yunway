@@ -21,7 +21,6 @@ namespace Yunway.Client.Forms
     {
         private readonly AppSettings _settings;
         private readonly LoginMode _mode;
-        private readonly TextBox _gate;
         private readonly TextBox _user;
         private readonly TextBox _pass;
         private readonly TextBox _totp;
@@ -46,79 +45,67 @@ namespace Yunway.Client.Forms
             MaximizeBox = false;
             MinimizeBox = mode == LoginMode.Login;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(420, 330);
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = mode == LoginMode.Login ? new Size(830, 440) : new Size(744, 426);
             ShowInTaskbar = mode == LoginMode.Login;
             TopMost = mode == LoginMode.Unlock;
+            BackColor = Color.White;
+            ForeColor = Ui.Ink;
 
-            var title = new Label
-            {
-                Text = mode == LoginMode.Login ? "云栈" : mode == LoginMode.Unlock ? "云栈已锁定" : "登录已过期",
-                Font = Ui.TitleFont,
-                AutoSize = true,
-                Location = new Point(28, 20),
-            };
-            var sub = new Label
-            {
-                Text = mode == LoginMode.Login ? "登录后即可连接你有权限的 Windows 服务器"
-                     : mode == LoginMode.Unlock ? "电脑长时间无操作，请输入密码解锁（远程桌面仍保持连接）"
-                     : "请重新输入密码（远程桌面仍保持连接）",
-                ForeColor = Color.DimGray,
-                AutoSize = true,
-                Location = new Point(30, 52),
-            };
-            Controls.Add(title);
-            Controls.Add(sub);
+            var dest = mode == LoginMode.Login ? Destination.Login : mode == LoginMode.Unlock ? Destination.Lock : Destination.Relogin;
+            var rail = new NavigationRail(dest, null, false) { Width = 142 };
+            var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 16, 24, 16) };
+            bool initial = mode == LoginMode.Login;
+            var sky = new SkyPanel { Dock = initial ? DockStyle.Left : DockStyle.Top,
+                Width = 200, Height = 88, Padding = new Padding(18, 16, 18, 12) };
+            var title = mode == LoginMode.Login ? "登录云栈" : mode == LoginMode.Unlock ? "云栈已锁定" : "请重新登录";
+            sky.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = initial ? ContentAlignment.TopLeft : ContentAlignment.MiddleLeft,
+                Font = Ui.TitleFont, BackColor = Color.Transparent, ForeColor = Color.White, Text = initial ? "☁  云栈" : title });
+            var content = new Panel { Dock = DockStyle.Fill };
+            content.Controls.Add(body);
+            content.Controls.Add(sky);
+            Controls.Add(content);
+            Controls.Add(rail);
 
-            var grid = new TableLayoutPanel
-            {
-                Location = new Point(28, 84),
-                Size = new Size(364, 150),
-                ColumnCount = 2,
-                RowCount = 4,
-            };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            var sub = new Label { Dock = DockStyle.Top, Height = 36, ForeColor = Ui.Muted,
+                Text = mode == LoginMode.Login ? "连接你有权限的 Windows 服务器" :
+                    mode == LoginMode.Unlock ? "输入云栈密码解锁，已打开的远程会话会保留。" :
+                    "请验证云栈账号，已打开的远程会话会保留。" };
+            var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            _gate = Ui.TextBox();
             _user = Ui.TextBox();
             _pass = Ui.TextBox(true);
             _totp = Ui.TextBox();
             _totp.MaxLength = 6;
             _totpLabel = Ui.Label("二次验证码");
-            grid.Controls.Add(Ui.Label("服务器地址"), 0, 0);
-            grid.Controls.Add(_gate, 1, 0);
-            grid.Controls.Add(Ui.Label("用户名"), 0, 1);
-            grid.Controls.Add(_user, 1, 1);
-            grid.Controls.Add(Ui.Label("密码"), 0, 2);
-            grid.Controls.Add(_pass, 1, 2);
-            grid.Controls.Add(_totpLabel, 0, 3);
-            grid.Controls.Add(_totp, 1, 3);
-            Controls.Add(grid);
-
-            _status = new Label
-            {
-                AutoSize = false,
-                Location = new Point(30, 238),
-                Size = new Size(362, 36),
-                ForeColor = Color.FromArgb(200, 60, 50),
-            };
-            Controls.Add(_status);
-
-            _ok = new Button { Text = mode == LoginMode.Unlock ? "解锁" : "登录", Size = new Size(100, 32), Location = new Point(186, 280) };
-            _cancel = new Button { Text = mode == LoginMode.Login ? "取消" : "退出云栈", Size = new Size(100, 32), Location = new Point(292, 280) };
+            grid.Controls.Add(Ui.Label("云栈账号"), 0, 0);
+            grid.Controls.Add(_user, 0, 1);
+            grid.Controls.Add(Ui.Label("云栈密码"), 0, 2);
+            grid.Controls.Add(_pass, 0, 3);
+            grid.Controls.Add(_totpLabel, 0, 4);
+            grid.Controls.Add(_totp, 0, 5);
+            _status = new Label { Dock = DockStyle.Fill, ForeColor = Ui.ErrorColor, AutoEllipsis = true };
+            _ok = Ui.Button(mode == LoginMode.Unlock ? "解锁" : "登录", true);
+            _cancel = Ui.Button(mode == LoginMode.Login ? "取消" : "退出云栈");
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
+            actions.Controls.Add(_ok);
+            actions.Controls.Add(_cancel);
+            body.Controls.Add(_status);
+            body.Controls.Add(actions);
+            body.Controls.Add(grid);
+            body.Controls.Add(sub);
+            if (initial)
+                body.Controls.Add(new Label { Text = title, Font = Ui.TitleFont, Height = 42, Dock = DockStyle.Top });
             _ok.Click += OnOk;
             _cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
-            Controls.Add(_ok);
-            Controls.Add(_cancel);
             AcceptButton = _ok;
             CancelButton = mode == LoginMode.Login ? _cancel : null;
 
-            _gate.Text = existing != null ? existing.BaseUrl : settings.GateUrl;
             _user.Text = existing != null && existing.User != null ? existing.User.Username : settings.LastUsername;
             bool showTotp = existing != null && existing.User != null && existing.User.TotpEnabled;
             _totp.Visible = _totpLabel.Visible = showTotp;
             if (mode != LoginMode.Login)
             {
-                _gate.ReadOnly = true;
                 _user.ReadOnly = true;
             }
         }
@@ -126,13 +113,17 @@ namespace Yunway.Client.Forms
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (string.IsNullOrEmpty(_gate.Text)) _gate.Focus();
-            else if (string.IsNullOrEmpty(_user.Text)) _user.Focus();
+            if (string.IsNullOrEmpty(_user.Text)) _user.Focus();
             else _pass.Focus();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (!_ok.Enabled && e.CloseReason == CloseReason.UserClosing && DialogResult != DialogResult.OK)
+            {
+                e.Cancel = true;
+                return;
+            }
             // 锁定窗口不能直接关掉绕过（只能解锁或退出云栈）
             if (_mode == LoginMode.Unlock && e.CloseReason == CloseReason.UserClosing && DialogResult == DialogResult.None)
             {
@@ -148,9 +139,9 @@ namespace Yunway.Client.Forms
             string gateUrl;
             try
             {
-                gateUrl = ApiClient.NormalizeBaseUrl(_gate.Text);
+                gateUrl = _api != null ? _api.BaseUrl : AppInfo.BundledGateUrl;
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException)
             {
                 _status.Text = ex.Message;
                 return;
@@ -160,7 +151,7 @@ namespace Yunway.Client.Forms
                 _status.Text = "请输入用户名和密码";
                 return;
             }
-            if (!gateUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && _mode == LoginMode.Login)
+            if (_api == null && !gateUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && _mode == LoginMode.Login)
             {
                 if (!Ui.Confirm(this, "服务器地址不是 HTTPS，登录信息和 Windows 密码会以明文传输，只应在测试环境使用。\n\n仍要继续吗？"))
                     return;
@@ -169,14 +160,10 @@ namespace Yunway.Client.Forms
             SetBusy(true);
             try
             {
-                if (_api == null || _api.BaseUrl != gateUrl)
-                {
-                    if (_api != null && _mode == LoginMode.Login) _api.Dispose();
-                    _api = new ApiClient(gateUrl);
-                }
-                Result = await _api.LoginAsync(_user.Text.Trim(), _pass.Text, _totp.Visible ? _totp.Text.Trim() : "");
-                _settings.GateUrl = gateUrl;
-                _settings.LastUsername = _user.Text.Trim();
+                if (_api == null) _api = new ApiClient(gateUrl);
+                string username = _user.Text.Trim();
+                Result = await _api.LoginAsync(username, _pass.Text, _totp.Visible ? _totp.Text.Trim() : "");
+                _settings.LastUsername = username;
                 _settings.Save();
                 _pass.Text = "";
                 DialogResult = DialogResult.OK;
@@ -214,9 +201,19 @@ namespace Yunway.Client.Forms
             }
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _mode == LoginMode.Login && Result == null && _api != null)
+            {
+                _api.Dispose();
+                _api = null;
+            }
+            base.Dispose(disposing);
+        }
+
         private void SetBusy(bool busy)
         {
-            _ok.Enabled = !busy;
+            _ok.Enabled = _cancel.Enabled = !busy;
             _ok.Text = busy ? "请稍候…" : (_mode == LoginMode.Unlock ? "解锁" : "登录");
             UseWaitCursor = busy;
         }

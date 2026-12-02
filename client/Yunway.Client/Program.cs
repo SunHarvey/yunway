@@ -41,7 +41,7 @@ namespace Yunway.Client
         private static void OnThreadException(object sender, ThreadExceptionEventArgs e)
         {
             Log.Write("界面线程异常: " + e.Exception);
-            MessageBox.Show("发生了意外错误：" + e.Exception.Message + "\n\n详细信息已写入日志（帮助 → 打开日志目录）。",
+            MessageBox.Show("发生了意外错误：" + e.Exception.Message + "\n\n详细信息已写入日志（关于 → 打开日志目录）。",
                 "云栈", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }

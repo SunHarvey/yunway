@@ -28,7 +28,7 @@ yunway-gate token issue -user alice -server 测试服务器 -ttl 5m
 
 ## 第 3 步：编译客户端（M3）
 
-用 Visual Studio 打开 `client/Yunway.Client.sln` 编译，或运行 `client\build.ps1` 打包。然后运行控件令牌测试（说明见 [客户端](client.md)"在 Windows 上验证控件发出的令牌"）：
+用 Visual Studio 打开 `client/Yunway.Client.sln` 编译，或运行 `client\build.ps1 -GateUrl https://gate.example.com` 为测试网关打包。然后运行控件令牌测试（说明见 [客户端](client.md)"在 Windows 上验证控件发出的令牌"）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
@@ -40,11 +40,11 @@ powershell -ExecutionPolicy Bypass -File client\check\windows\rdp-token-test.ps1
 
 ## 第 4 步：客户端基本功能（M3）
 
-- [ ] 登录成功，左侧显示有权限的服务器
+- [ ] 登录时仅需输入云栈账号、密码及按需提示的验证码。主窗口按左侧分组显示已授权服务器
 - [ ] 双击服务器，**不输入密码**直接进入桌面
 - [ ] 第一次连接后，控制台服务器页面出现"公钥指纹"
 - [ ] 再次连接不弹证书警告，可以正常进入
-- [ ] 用 sniff 检查客户端发出的令牌格式（客户端设置里把服务器地址临时指向运行 sniff 的机器的 13389 不方便时，可以在 Gate 日志里看是否出现 `no_token`）
+- [ ] 使用上面的 `rdp-token-test.ps1` 验证客户端发出的令牌格式；在 Gate 日志里检查是否出现 `no_token`
 
 ## 第 5 步：客户端完善功能（M4）
 

@@ -31,4 +31,5 @@
     <Compile Include="$(ClientSrc)/**/*.cs" Exclude="$(ClientSrc)/obj/**;$(ClientSrc)/bin/**" />
     <Compile Include="MstscStubs.cs" />
   </ItemGroup>
+  <Import Project="../../Gateway.targets" />
 </Project>

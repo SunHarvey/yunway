@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using AxMSTSCLib;
 using MSTSCLib;
+using Yunway.Client.Forms;
 using Yunway.Client.Models;
 using Yunway.Client.Services;
 
@@ -92,23 +93,17 @@ namespace Yunway.Client.Rdp
             _rdp.OnReceivedTSPublicKey += Rdp_OnReceivedTSPublicKey;
 
             // 没有连上时显示在远程桌面上方的状态面板
-            _overlay = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(32, 33, 36) };
+            _overlay = new Panel { Dock = DockStyle.Fill, BackColor = Ui.Ice, Padding = new Padding(22) };
             _statusLabel = new Label
             {
                 AutoSize = false,
-                ForeColor = Color.Gainsboro,
-                Font = new Font("Microsoft YaHei UI", 11F),
+                ForeColor = Ui.Ink,
+                Font = Ui.TitleFont,
                 TextAlign = ContentAlignment.MiddleCenter,
                 Dock = DockStyle.Fill,
             };
-            _connectButton = new Button
-            {
-                Text = "连接",
-                Width = 140,
-                Height = 36,
-                FlatStyle = FlatStyle.System,
-                Font = new Font("Microsoft YaHei UI", 10F),
-            };
+            _connectButton = Ui.Button("连接", true);
+            _connectButton.MinimumSize = new Size(130, 36);
             _connectButton.Click += async (s, e) => await ConnectAsync();
             var buttonRow = new Panel { Dock = DockStyle.Bottom, Height = 120 };
             buttonRow.Controls.Add(_connectButton);
@@ -482,7 +477,7 @@ namespace Yunway.Client.Rdp
             StatusText = text;
             bool showOverlay = state != RdpState.Connected;
             _statusLabel.Text = text;
-            _statusLabel.ForeColor = state == RdpState.Error ? Color.FromArgb(255, 138, 128) : Color.Gainsboro;
+            _statusLabel.ForeColor = state == RdpState.Error ? Ui.ErrorColor : Ui.Ink;
             _connectButton.Visible = state == RdpState.Idle || state == RdpState.Disconnected || state == RdpState.Error;
             _connectButton.Text = state == RdpState.Idle ? "连接" : "重新连接";
             _overlay.Visible = showOverlay;
