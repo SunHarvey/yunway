@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -121,7 +122,7 @@ func (p *Peers) call(owner string, req controlRequest) (controlReply, error) {
 	var reply controlReply
 	path := filepath.Join(p.dir, owner)
 	conn, err := net.DialTimeout("unix", path, time.Second)
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	if refused(err) {
 		// 每次启动生成新名字，崩溃留下的地址不会被复用。
 		os.Remove(path)
 		return reply, nil
@@ -139,6 +140,15 @@ func (p *Peers) call(owner string, req controlRequest) (controlReply, error) {
 	}
 	err = json.NewDecoder(conn).Decode(&reply)
 	return reply, err
+}
+
+// wsaeconnrefused 是 Windows 的"连接被拒绝"（WSAECONNREFUSED）。Go 在 Windows 上不会把它当作
+// syscall.ECONNREFUSED，所以单独判断，否则进程被强制结束后留下的套接字文件永远清不掉。
+const wsaeconnrefused = syscall.Errno(10061)
+
+// refused 表示套接字文件还在、但已经没有进程在监听（进程崩溃或被强制结束）。
+func refused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, wsaeconnrefused))
 }
 
 func (p *Peers) Sessions() ([]OwnedSession, error) {

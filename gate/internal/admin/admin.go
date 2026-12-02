@@ -472,6 +472,28 @@ func (h *Handler) disconnectUser(id, reason string, block time.Duration) (int, e
 	return killed, err
 }
 
+// 禁用、强制下线、删除用户时，账号的改动已经保存；断开在线会话没有全部成功也要照常写审计，
+// 再把情况告诉管理员（某个 Gate 进程未响应时，它上面的会话可能还在）。
+
+// withDisconnectError 在审计详情后面附上断开会话时的错误。
+func withDisconnectError(detail string, err error) string {
+	if err == nil {
+		return detail
+	}
+	if detail != "" {
+		detail += "；"
+	}
+	return detail + "断开在线会话时出错：" + err.Error()
+}
+
+// disconnectFailed 返回给管理员看的提示；err 为 nil 时返回 nil。
+func disconnectFailed(done string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s，但断开在线会话时出错，请到会话页面核对：%v", done, err)
+}
+
 func (h *Handler) dashboard(x *req) {
 	st := h.c.Store.Snapshot()
 	d := dashboardData{
@@ -614,14 +636,17 @@ func (h *Handler) userUpdate(x *req) {
 		name = u.Username
 		return nil
 	})
-	if err == nil && disabled {
-		_, err = h.disconnectUser(id, "user_disabled", 24*time.Hour)
+	if err != nil {
+		x.back("/admin/users/"+id, err, "")
+		return
 	}
-	if err == nil {
-		h.audit2(x, core.AuditEntry{Action: "admin.user.update", UserID: id, Username: name,
-			Detail: fmt.Sprintf("管理员=%v 禁用=%v", isAdmin, disabled)})
+	var derr error
+	if disabled {
+		_, derr = h.disconnectUser(id, "user_disabled", 24*time.Hour)
 	}
-	x.back("/admin/users/"+id, err, "已保存")
+	h.audit2(x, core.AuditEntry{Action: "admin.user.update", UserID: id, Username: name,
+		Detail: withDisconnectError(fmt.Sprintf("管理员=%v 禁用=%v", isAdmin, disabled), derr)})
+	x.back("/admin/users/"+id, disconnectFailed("已保存", derr), "已保存")
 }
 
 func (h *Handler) userPassword(x *req) {
@@ -716,15 +741,15 @@ func (h *Handler) userLogoutAll(x *req) {
 		name = u.Username
 		return nil
 	})
-	killed := 0
-	if err == nil {
-		killed, err = h.disconnectUser(id, "killed", 10*time.Minute)
+	if err != nil {
+		x.back("/admin/users/"+id, err, "")
+		return
 	}
-	if err == nil {
-		h.audit2(x, core.AuditEntry{Action: "admin.user.logout_all", UserID: id, Username: name,
-			Detail: fmt.Sprintf("断开会话 %d 个", killed)})
-	}
-	x.back("/admin/users/"+id, err, fmt.Sprintf("已强制下线，断开了 %d 个远程桌面会话（10 分钟内不能重连）", killed))
+	killed, derr := h.disconnectUser(id, "killed", 10*time.Minute)
+	h.audit2(x, core.AuditEntry{Action: "admin.user.logout_all", UserID: id, Username: name,
+		Detail: withDisconnectError(fmt.Sprintf("断开会话 %d 个", killed), derr)})
+	x.back("/admin/users/"+id, disconnectFailed(fmt.Sprintf("已强制下线，断开了 %d 个远程桌面会话", killed), derr),
+		fmt.Sprintf("已强制下线，断开了 %d 个远程桌面会话（10 分钟内不能重连）", killed))
 }
 
 func (h *Handler) userGrants(x *req) {
@@ -792,9 +817,9 @@ func (h *Handler) userDelete(x *req) {
 		x.back("/admin/users/"+id, err, "")
 		return
 	}
-	_, err = h.disconnectUser(id, "user_deleted", 0)
-	h.audit2(x, core.AuditEntry{Action: "admin.user.delete", UserID: id, Username: name})
-	x.back("/admin/users", err, "已删除用户 "+name)
+	_, derr := h.disconnectUser(id, "user_deleted", 0)
+	h.audit2(x, core.AuditEntry{Action: "admin.user.delete", UserID: id, Username: name, Detail: withDisconnectError("", derr)})
+	x.back("/admin/users", disconnectFailed("已删除用户 "+name, derr), "已删除用户 "+name)
 }
 
 // ---------- 服务器 ----------

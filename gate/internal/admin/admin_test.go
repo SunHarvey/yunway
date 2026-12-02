@@ -1,17 +1,22 @@
 package admin_test
 
 import (
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"yunway/gate/internal/admin"
 	"yunway/gate/internal/core"
+	"yunway/gate/internal/proxy"
 	"yunway/gate/internal/testutil"
 )
 
@@ -213,5 +218,75 @@ func TestRemoveOneSharedAccountBinding(t *testing.T) {
 	left := e.c.Store.Snapshot().CredentialFor(srv.ID, "")
 	if left == nil || left.ID != cred.ID || len(left.Bindings) != 1 || left.Bindings[0] != "" {
 		t.Fatal("应只移除指定用户的分配")
+	}
+}
+
+// 有一个 Gate 进程不响应会话查询时，禁用用户、强制下线、删除用户本身已经生效，
+// 仍要写审计，并提示管理员断开会话没有全部成功。
+func TestUserChangesAuditedWhenPeerUnresponsive(t *testing.T) {
+	e := newEnv(t)
+	csrf := e.login("boss", "Boss-Pass-123")
+
+	// 控制套接字放在路径较短的目录里，避免超过系统对套接字路径长度的限制。
+	dir, err := os.MkdirTemp("", "yw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	peers, err := proxy.OpenPeers(dir, proxy.New(nil, proxy.Options{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peers.Close)
+	e.c.Proxy = peers
+	// 模拟一个卡住的 Gate 进程：接受连接后不回复就关闭
+	ln, err := net.Listen("unix", filepath.Join(dir, "control", "stuck.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	bob := e.c.Store.Snapshot().UserByName("bob")
+	steps := []struct {
+		path, action, done string
+		form               url.Values
+	}{
+		{"/admin/users/" + bob.ID, "admin.user.update", "已保存", url.Values{"disabled": {"on"}}},
+		{"/admin/users/" + bob.ID + "/logout", "admin.user.logout_all", "已强制下线", url.Values{}},
+		{"/admin/users/" + bob.ID + "/delete", "admin.user.delete", "已删除用户 bob", url.Values{}},
+	}
+	for _, s := range steps {
+		s.form.Set("csrf", csrf)
+		status, loc, _ := e.post(s.path, s.form)
+		msg, _ := url.QueryUnescape(loc)
+		if status != http.StatusSeeOther || !strings.Contains(msg, "err="+s.done) || !strings.Contains(msg, "断开在线会话时出错") {
+			t.Fatalf("%s: 应提示操作已生效、但断开会话出错: %d %s", s.action, status, msg)
+		}
+		found := false
+		e.c.Audit.ReadRecent(1, 100, func(raw []byte) bool {
+			var a core.AuditEntry
+			if json.Unmarshal(raw, &a) == nil && a.Action == s.action && a.UserID == bob.ID &&
+				strings.Contains(a.Detail, "断开在线会话时出错") {
+				found = true
+				return false
+			}
+			return true
+		})
+		if !found {
+			t.Fatalf("%s: 没有写审计", s.action)
+		}
+	}
+	st := e.c.Store.Snapshot()
+	if st.UserByID(bob.ID) != nil {
+		t.Fatal("用户应已删除")
 	}
 }
