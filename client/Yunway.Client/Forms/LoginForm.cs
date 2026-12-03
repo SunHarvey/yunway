@@ -1,4 +1,5 @@
 ﻿using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
 using Yunway.Client.Models;
@@ -24,6 +25,10 @@ namespace Yunway.Client.Forms
         private readonly TextBox _user;
         private readonly TextBox _pass;
         private readonly PasswordField _password;
+        private readonly Label _passwordLabel;
+        private readonly CheckBox _remember;
+        private LoginPasswordStore _loginPasswords;
+        private bool _hasSavedPassword;
         private bool _exitRequested;
         internal void CloseForSessionReplacement()
         {
@@ -87,7 +92,7 @@ namespace Yunway.Client.Forms
             var card = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1, RowCount = 11, GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
+                ColumnCount = 1, RowCount = 12, GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
                 BackColor = Color.White, ForeColor = Ui.Ink, Margin = Padding.Empty,
                 Padding = initial ? Padding.Empty : new Padding(24, 18, 24, 12)
             };
@@ -129,24 +134,56 @@ namespace Yunway.Client.Forms
                 _user.Visible = false;
                 card.Controls.Add(_user, 0, 2);
             }
-            card.Controls.Add(Ui.Label("云栈密码"), 0, 4);
+            _passwordLabel = Ui.Label("云栈密码");
+            card.Controls.Add(_passwordLabel, 0, 4);
             card.Controls.Add(_password, 0, 5);
             card.Controls.Add(_totpLabel, 0, 6);
             card.Controls.Add(_totp, 0, 7);
+            if (initial)
+            {
+                _remember = new CheckBox { Text = "记住密码", AccessibleName = "记住密码", AutoSize = true,
+                    Margin = new Padding(0, 5, 0, 0) };
+                card.Controls.Add(_remember, 0, 8);
+                _user.TextChanged += (s, e) =>
+                {
+                    _loginPasswords = null;
+                    _remember.Checked = false;
+                    _hasSavedPassword = false;
+                    _password.Mask();
+                    _pass.Clear();
+                    _totp.Clear();
+                    _totp.Visible = _totpLabel.Visible = false;
+                    UpdatePasswordHint();
+                };
+                _user.Leave += (s, e) => BindLoginPassword();
+                _remember.Click += (s, e) =>
+                {
+                    if (!_remember.Checked && _loginPasswords != null)
+                    {
+                        try { _loginPasswords.Forget(); _hasSavedPassword = false; }
+                        catch (Win32Exception)
+                        {
+                            _remember.Checked = true;
+                            _status.Text = "无法删除已保存的密码，请在 Windows 凭据管理器中移除对应的云栈登录凭据。";
+                        }
+                    }
+                    UpdatePasswordHint();
+                };
+            }
 
             _ok = Ui.Button(mode == LoginMode.Unlock ? "解锁" : "登录", true);
             _ok.Dock = DockStyle.Fill;
             _ok.Margin = new Padding(0, 10, 0, 0);
-            card.Controls.Add(_ok, 0, 8);
+            card.Controls.Add(_ok, 0, 9);
             _cancel = Ui.Button(initial ? "取消" : "退出云栈");
             _cancel.Anchor = AnchorStyles.None;
             _cancel.ForeColor = Ui.Muted;
             _cancel.FlatAppearance.BorderSize = 0;
             _cancel.Margin = new Padding(0, 8, 0, 0);
-            card.Controls.Add(_cancel, 0, 9);
+            card.Controls.Add(_cancel, 0, 10);
             _status = new Label { Dock = DockStyle.Fill, Height = 36, ForeColor = Ui.ErrorColor,
                 AutoEllipsis = true, Margin = new Padding(0, 4, 0, 0) };
-            card.Controls.Add(_status, 0, 10);
+            card.Controls.Add(_status, 0, 11);
 
             CenterCard(host, card, initial ? 430 : 380);
             Controls.Add(content);
@@ -178,10 +215,32 @@ namespace Yunway.Client.Forms
             host.Controls.Add(layout);
         }
 
+        private void BindLoginPassword()
+        {
+            if (_remember == null || _loginPasswords != null || string.IsNullOrWhiteSpace(_user.Text)) return;
+            try
+            {
+                _loginPasswords = new LoginPasswordStore(_api?.BaseUrl ?? AppInfo.BundledGateUrl, _user.Text);
+                _hasSavedPassword = _loginPasswords.HasPassword;
+                if (_hasSavedPassword) _remember.Checked = true;
+            }
+            catch (Win32Exception) { _status.Text = "无法读取 Windows 凭据，请输入云栈密码登录。"; }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException) { _status.Text = ex.Message; }
+            UpdatePasswordHint();
+        }
+
+        private void UpdatePasswordHint()
+        {
+            _passwordLabel.Text = _hasSavedPassword ? "云栈密码（留空使用已保存密码）" : "云栈密码";
+            _pass.AccessibleDescription = _hasSavedPassword ? "已记住密码，可直接登录" : null;
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            BindLoginPassword();
             if (string.IsNullOrEmpty(_user.Text)) _user.Focus();
+            else if (_hasSavedPassword) _ok.Focus();
             else _pass.Focus();
         }
 
@@ -206,6 +265,7 @@ namespace Yunway.Client.Forms
 
         private async void OnOk(object sender, EventArgs e)
         {
+            if (!_ok.Enabled) return;
             _password.Mask();
             _status.Text = "";
             string gateUrl;
@@ -218,7 +278,23 @@ namespace Yunway.Client.Forms
                 _status.Text = ex.Message;
                 return;
             }
-            if (string.IsNullOrWhiteSpace(_user.Text) || _pass.Text.Length == 0)
+            BindLoginPassword();
+            string password = _pass.Text;
+            bool useSaved = password.Length == 0 && _hasSavedPassword && _remember?.Checked == true;
+            if (useSaved)
+            {
+                try { password = _loginPasswords.ReadPassword(); }
+                catch (Win32Exception) { password = null; }
+                if (string.IsNullOrEmpty(password))
+                {
+                    _hasSavedPassword = false;
+                    UpdatePasswordHint();
+                    _status.Text = "无法读取已保存的密码，请重新输入。";
+                    _pass.Focus();
+                    return;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(_user.Text) || string.IsNullOrEmpty(password))
             {
                 _status.Text = "请输入用户名和密码";
                 return;
@@ -229,6 +305,7 @@ namespace Yunway.Client.Forms
                     return;
             }
 
+            TextBox focusAfterError = null;
             SetBusy(true);
             try
             {
@@ -236,10 +313,18 @@ namespace Yunway.Client.Forms
                 string username = _user.Text.Trim();
                 string code = _totp.Visible ? _totp.Text.Trim() : "";
                 var result = await (_mode == LoginMode.Login
-                    ? _api.LoginAsync(username, _pass.Text, code)
-                    : _api.ReauthenticateAsync(username, _pass.Text, code));
+                    ? _api.LoginAsync(username, password, code)
+                    : _api.ReauthenticateAsync(username, password, code));
                 if (IsDisposed || _exitRequested) return;
                 Result = result;
+                if (_remember?.Checked == true && !useSaved)
+                {
+                    try { _loginPasswords.Save(password); }
+                    catch (Win32Exception)
+                    {
+                        Ui.Error(this, "登录成功，但 Windows 未能保存本次密码。");
+                    }
+                }
                 _settings.LastUsername = username;
                 _settings.Save();
                 _pass.Text = "";
@@ -253,19 +338,25 @@ namespace Yunway.Client.Forms
                 {
                     _totp.Visible = _totpLabel.Visible = true;
                     _status.Text = "这个账号开启了二次验证，请输入验证器 App 上的 6 位验证码";
-                    _totp.Focus();
+                    focusAfterError = _totp;
                 }
                 else if (ex.Code == "totp_invalid")
                 {
                     _status.Text = ex.Message;
                     _totp.SelectAll();
-                    _totp.Focus();
+                    focusAfterError = _totp;
                 }
                 else
                 {
-                    _status.Text = ex.Message;
+                    if (useSaved && ex.Code == "invalid_credentials")
+                    {
+                        _hasSavedPassword = false;
+                        UpdatePasswordHint();
+                        _status.Text = "已保存的密码未通过验证，请输入当前密码。";
+                    }
+                    else _status.Text = ex.Message;
                     _pass.SelectAll();
-                    _pass.Focus();
+                    focusAfterError = _pass;
                 }
             }
             catch (Exception ex)
@@ -275,7 +366,11 @@ namespace Yunway.Client.Forms
             }
             finally
             {
-                if (!IsDisposed && !_exitRequested) SetBusy(false);
+                if (!IsDisposed && !_exitRequested)
+                {
+                    SetBusy(false);
+                    focusAfterError?.Focus();
+                }
             }
         }
 
@@ -293,6 +388,8 @@ namespace Yunway.Client.Forms
         {
             _ok.Enabled = _cancel.Enabled = !busy;
             _password.Enabled = !busy;
+            _user.Enabled = _totp.Enabled = !busy;
+            if (_remember != null) _remember.Enabled = !busy;
             _ok.Text = busy ? "请稍候…" : (_mode == LoginMode.Unlock ? "解锁" : "登录");
             UseWaitCursor = busy;
         }

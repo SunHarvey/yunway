@@ -57,6 +57,56 @@ foreach($mode in 'Login','Unlock','Relogin') {
         Assert ($result -eq 'Cancel') "$mode：标题栏关闭不能当作验证成功"
     } finally { $deadline.Dispose(); $form.Dispose() }
 }
+$gate='https://remember-test.invalid'
+$account='remember-'+[guid]::NewGuid().ToString('N')
+$secret='测试-'+[guid]::NewGuid().ToString('N')
+$storeType=$a.GetType('Yunway.Client.Services.LoginPasswordStore',$true)
+$apiType=$a.GetType('Yunway.Client.Services.ApiClient',$true)
+$store=[Activator]::CreateInstance($storeType,@($gate,$account))
+$alias=[Activator]::CreateInstance($storeType,@(($gate+'/'),$account.ToUpperInvariant()))
+$otherGate=[Activator]::CreateInstance($storeType,@('https://other-test.invalid',$account))
+$otherUser=[Activator]::CreateInstance($storeType,@($gate,($account+'-other')))
+try {
+    Assert (!$store.HasPassword) '新账号不应有已保存密码'
+    $store.Save($secret)
+    Assert ($alias.ReadPassword() -ceq $secret) '凭据往返或账号、网关规范化失败'
+    Assert (!$otherGate.HasPassword -and !$otherUser.HasPassword) '不同网关或账号之间的密码应隔离'
+    $settings.LastUsername=$account
+    foreach($mode in 'Unlock','Relogin','Login') {
+        $api=[Activator]::CreateInstance($apiType,@($gate))
+        $form=[Activator]::CreateInstance($t,@($settings,[Enum]::Parse($m,$mode),$api))
+        try {
+            $form.Show(); [Windows.Forms.Application]::DoEvents()
+            $controls=@(Walk $form)
+            $box=$controls | Where-Object {$_ -is [Windows.Forms.TextBox] -and $_.UseSystemPasswordChar} | Select-Object -First 1
+            $eye=$controls | Where-Object AccessibleName -eq '显示密码' | Select-Object -First 1
+            $remember=$controls | Where-Object AccessibleName -eq '记住密码' | Select-Object -First 1
+            $eye.PerformClick()
+            Assert ($box -and $box.Text.Length -eq 0) "$mode：密码框不应显示保存的密码"
+            if($mode -ne 'Login') {
+                Assert (!$remember) "$mode：需要手动验证"
+                $form.AcceptButton.PerformClick()
+                Assert ($form.Visible -and ($controls | Where-Object Text -eq '请输入用户名和密码')) "$mode：空密码应停留在验证页"
+                continue
+            }
+            Assert ($remember.Checked) '已保存账号应能直接登录'
+            $user=$controls | Where-Object {$_ -is [Windows.Forms.TextBox] -and $_ -ne $box -and $_.MaxLength -ne 6} | Select-Object -First 1
+            $box.Text='typed-fixture'
+            $user.Focus(); $user.Text=$account+'-other'; $box.Focus()
+            Assert (!$remember.Checked -and $box.Text.Length -eq 0) '更换账号应清空密码和保存选择'
+            $user.Focus(); $user.Text=$account; $box.Focus()
+            Assert ($remember.Checked) '返回已保存账号应重新识别密码'
+            $click=$remember.GetType().GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
+            [void]$click.Invoke($remember,@([EventArgs]::Empty))
+            Assert (!$remember.Checked -and !$store.HasPassword) '取消记住应立即删除当前账号保存的密码'
+            $box.Text='unverified-fixture'
+            [void]$click.Invoke($remember,@([EventArgs]::Empty))
+            $form.CancelButton.PerformClick()
+            Assert (!$store.HasPassword) '勾选后取消登录不应保存未经验证的密码'
+        } finally { $form.Dispose(); $api.Dispose() }
+    }
+} finally { $store.Forget() }
+Write-Host '云栈密码保存、隔离、取消记住以及手动解锁验证通过。'
 $rail=[Activator]::CreateInstance($a.GetType('Yunway.Client.Forms.NavigationRail'),@([Enum]::Parse($a.GetType('Yunway.Client.Forms.Destination'),'Home'),'验收用户',$true))
 try {
     $controls=@(Walk $rail)
