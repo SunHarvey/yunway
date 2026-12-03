@@ -2,7 +2,7 @@
 package journal
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,21 +101,59 @@ func (j *Journal) ReadDay(day string, fn func(raw []byte) bool) error {
 		return err
 	}
 	defer f.Close()
-	var lines [][]byte
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := make([]byte, len(sc.Bytes()))
-		copy(line, sc.Bytes())
-		lines = append(lines, line)
-	}
-	if err := sc.Err(); err != nil {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
 		return err
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !fn(lines[i]) {
-			return nil
+	const blockSize = 64 << 10
+	const maxLine = 1 << 20 // Same per-record bound as the former scanner.
+	size := info.Size()
+	end := size // Exclusive end of the next record to deliver.
+	block := make([]byte, min(size, blockSize))
+	for right := size; right > 0; {
+		left := max(int64(0), right-int64(len(block)))
+		part := block[:right-left]
+		if _, err := f.ReadAt(part, left); err != nil {
+			return err
 		}
+		emit := func(start int64) (bool, error) {
+			if end-start >= maxLine {
+				return false, errors.New("日志记录超过 1 MiB")
+			}
+			var line []byte
+			if end <= right {
+				line = bytes.Clone(part[start-left : end-left])
+			} else {
+				// The line spans blocks. Fetch it once at its known length.
+				line = make([]byte, end-start)
+				if _, err := f.ReadAt(line, start); err != nil {
+					return false, err
+				}
+			}
+			return fn(bytes.TrimSuffix(line, []byte{'\r'})), nil
+		}
+		for before := len(part); before > 0; {
+			idx := bytes.LastIndexByte(part[:before], '\n')
+			if idx < 0 {
+				break
+			}
+			pos := left + int64(idx)
+			if pos+1 < size { // A terminal newline ends the last record.
+				if more, err := emit(pos + 1); !more || err != nil {
+					return err
+				}
+			}
+			end = pos
+			before = idx
+		}
+		if end-left >= maxLine {
+			return errors.New("日志记录超过 1 MiB")
+		}
+		if left == 0 {
+			_, err := emit(0)
+			return err
+		}
+		right = left
 	}
 	return nil
 }
