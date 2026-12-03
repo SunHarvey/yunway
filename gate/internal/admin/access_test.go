@@ -64,7 +64,7 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 		Token string `json:"access_token"`
 	}
 	e.clientJSON("POST", "/api/v1/login", "", `{"username":"access-fixture","password":"Local-Test-Pass-321"}`, 200, &access)
-	assertList := func(credentialID string, ids ...string) {
+	assertList := func(ids ...string) {
 		t.Helper()
 		var response struct {
 			Servers []struct {
@@ -76,7 +76,7 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 		var seen []string
 		for _, s := range response.Servers {
 			seen = append(seen, s.ID)
-			if s.HasCredential != (s.ID == credentialID) {
+			if !s.HasCredential {
 				t.Fatalf("unexpected credential status for server %s", s.ID)
 			}
 		}
@@ -100,18 +100,18 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 		t.Fatalf("user list has no linked row with %s effective servers", want)
 		return ""
 	}
-	assertList("")
+	assertList()
 	assertCount("0")
 	addServer := func(name, address string) string {
 		t.Helper()
-		e.mutation(csrf, "/admin/servers", url.Values{"name": {name}, "address": {address}, "group": {"研发"}})
+		e.mutation(csrf, "/admin/servers", url.Values{"name": {name}, "address": {address}, "group": {"研发"}, "win_user": {"fixture"}, "win_password": {"Local-Windows-Test"}})
 		return e.c.Store.Snapshot().ServerByName(name).ID
 	}
 	a, b := addServer("A", "192.0.2.10"), addServer("B", "192.0.2.11")
 	if status, _, _ := e.post(post, url.Values{"group": {"研发"}}); status != http.StatusForbidden {
 		t.Fatalf("grant mutation without CSRF status = %d", status)
 	}
-	assertList("")
+	assertList()
 	if loc := e.mutation(csrf, post, url.Values{"group": {"研发", "研发"}, "server": {a, a, "unknown"}}); !strings.HasPrefix(loc, page+"&ok=") {
 		t.Fatalf("grant save redirects to %s, want %s with feedback", loc, page)
 	}
@@ -124,7 +124,7 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 			t.Fatalf("grants page omits %q", text)
 		}
 	}
-	assertList("", a, b)
+	assertList(a, b)
 	bob := e.c.Store.Snapshot().UserByName("bob")
 	if status, body := e.get("/admin/grants?user=" + bob.ID); status != 200 || !strings.Contains(body, `<output data-grant-count>0</output>`) {
 		t.Fatal("another user's grants were affected")
@@ -134,24 +134,67 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 	}
 	e.mutation(csrf, post, url.Values{"server": {a}})
 	assertCount("1")
-	assertList("", a)
+	assertList(a)
 	e.mutation(csrf, post, url.Values{"group": {"研发"}, "server": {a}})
 	fake := testutil.NewFakeWindows(t)
 	c := addServer("C", fake.Addr)
 	assertCount("3")
-	assertList("", a, b, c)
-	e.mutation(csrf, "/admin/servers/"+c+"/credentials", url.Values{"win_user": {"fixture"}, "win_password": {"Local-Windows-Test"}})
-	assertList(c, a, b, c)
+	assertList(a, b, c)
 	e.clientJSON("POST", "/api/v1/servers/"+c+"/connect", access.Token, "", 200, nil)
 	e.mutation(csrf, post, url.Values{})
 	assertCount("0")
-	assertList("")
+	assertList()
 	if _, body := e.get("/admin/audit"); !strings.Contains(body, "admin.user.grants") {
 		t.Fatal("grant saves were not audited")
 	}
 }
 
-func TestServerCreationPortAndCredentialsLanding(t *testing.T) {
+func TestServerCreationStoresDefaultCredentialInOneSubmission(t *testing.T) {
+	e := newEnv(t)
+	csrf := e.login("boss", "Boss-Pass-123")
+	const fixturePassword = "only-for-test 123 "
+	form := url.Values{"name": {"One step"}, "address": {"win.example"}, "win_user": {".\\fixture"}, "win_password": {fixturePassword}}
+	loc := e.mutation(csrf, "/admin/servers", form)
+	st := e.c.Store.Snapshot()
+	srv := st.ServerByName("One step")
+	if srv == nil || srv.Address != "win.example:3389" {
+		t.Fatal("expected a server with the default RDP port")
+	}
+	cred := st.CredentialFor(srv.ID, "")
+	if cred == nil || cred.Username != `.\fixture` || cred.Version != 1 {
+		t.Fatal("default credential was not created in the same submission")
+	}
+	got, err := e.c.DecryptCredentialPassword(cred.ID, cred.PasswordEnc)
+	if err != nil || got != fixturePassword || cred.PasswordEnc == fixturePassword {
+		t.Fatal("password did not round-trip as encrypted, verbatim data")
+	}
+	for _, path := range []string{"/admin/servers/new", loc, "/admin/audit"} {
+		code, body := e.get(path)
+		if code != 200 || strings.Contains(body, fixturePassword) {
+			t.Fatal("page failed or exposed the password")
+		}
+	}
+	_, body := e.get("/admin/servers/new")
+	if !strings.Contains(body, `name="win_user"`) || !strings.Contains(body, `name="win_password" type="password"`) {
+		t.Fatal("creation form omits credentials")
+	}
+}
+
+func TestServerCreationRejectsMissingCredentialWithoutPartialWrite(t *testing.T) {
+	e := newEnv(t)
+	csrf := e.login("boss", "Boss-Pass-123")
+	for _, fields := range []url.Values{{}, {"win_user": {"fixture"}}, {"win_password": {"fixture only"}}} {
+		fields.Set("csrf", csrf)
+		fields.Set("name", "Incomplete")
+		fields.Set("address", "win.example")
+		status, loc, _ := e.post("/admin/servers", fields)
+		if status != 303 || !strings.Contains(loc, "err=") || e.c.Store.Snapshot().ServerByName("Incomplete") != nil {
+			t.Fatal("invalid credentials partially created a server")
+		}
+	}
+}
+
+func TestServerCreationPortsAndDetails(t *testing.T) {
 	e := newEnv(t)
 	csrf := e.login("boss", "Boss-Pass-123")
 	if status, body := e.get("/admin/servers/new"); status != 200 || !strings.Contains(body, `name="port" type="number" value="3389"`) {
@@ -163,21 +206,21 @@ func TestServerCreationPortAndCredentialsLanding(t *testing.T) {
 		{"legacy", "[2001:db8::7]:3392", "", "[2001:db8::7]:3392"},
 		{"legacy DNS", "host.example:3393", "", "host.example:3393"},
 	} {
-		form := url.Values{"name": {tc.name}, "address": {tc.address}}
+		form := url.Values{"name": {tc.name}, "address": {tc.address}, "win_user": {"fixture"}, "win_password": {"Local-Windows-Test"}}
 		if tc.port != "" {
 			form.Set("port", tc.port)
 		}
 		loc := e.mutation(csrf, "/admin/servers", form)
 		s := e.c.Store.Snapshot().ServerByName(tc.name)
-		if s == nil || s.Address != tc.want || !strings.HasSuffix(loc, "#credentials") {
+		if s == nil || s.Address != tc.want || !strings.HasPrefix(loc, "/admin/servers/"+s.ID+"?") || strings.Contains(loc, "#credentials") {
 			t.Fatalf("%s: server = %+v, redirect = %s", tc.name, s, loc)
 		}
 		if status, body := e.get(loc); status != 200 || !strings.Contains(body, `id="credentials"`) {
-			t.Fatalf("%s did not land at the credential form", tc.name)
+			t.Fatalf("%s did not land on the server details", tc.name)
 		}
 	}
 	for _, port := range []string{"", "0", "65536", "3389.5"} {
-		_, loc, _ := e.post("/admin/servers", url.Values{"csrf": {csrf}, "name": {"invalid"}, "address": {"host.example"}, "port": {port}})
+		_, loc, _ := e.post("/admin/servers", url.Values{"csrf": {csrf}, "name": {"invalid"}, "address": {"host.example"}, "port": {port}, "win_user": {"fixture"}, "win_password": {"Local-Windows-Test"}})
 		if !strings.Contains(loc, "err=") || e.c.Store.Snapshot().ServerByName("invalid") != nil {
 			t.Fatalf("invalid port %q accepted", port)
 		}

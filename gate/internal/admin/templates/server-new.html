@@ -12,6 +12,12 @@
   <datalist id="create-groups">{{range $name, $count := .Data}}<option value="{{$name}}" data-group-users="{{$count}}"></option>{{end}}</datalist>
   <p class="muted" id="group-notice" aria-live="polite" data-group-notice>加入分组后，已获该分组授权的用户会自动获得访问权限。</p>
   <label>说明（可选）<input name="description"></label>
+  <h2>默认 Windows 凭据</h2>
+  <div class="form-grid">
+    <label>Windows 账号<input name="win_user" required autocomplete="off" placeholder="例如 .\user 或 DOMAIN\user"></label>
+    <label>Windows 密码<input name="win_password" type="password" required autocomplete="new-password"></label>
+  </div>
+  <p class="muted">密码加密保存。凭据不会授予访问权限；已有授权的用户未分配专用账号时使用此默认账号。</p>
   <div class="actions"><a class="button" href="/admin/servers">取消</a><button type="submit" class="primary">添加服务器</button></div>
 </form>
 {{end}}

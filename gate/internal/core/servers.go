@@ -39,28 +39,46 @@ func NormalizeAddress(addr string) (string, error) {
 
 // CreateServer 添加一台 Windows 服务器。
 func (c *Core) CreateServer(name, group, addr, desc string) (*store.Server, error) {
+	s, _, err := c.createServer(name, group, addr, desc, nil)
+	return s, err
+}
+
+// CreateServerWithCredential creates a server and its default Windows account atomically.
+func (c *Core) CreateServerWithCredential(name, group, addr, desc string, winUser, winPass string) (*store.Server, *store.Credential, error) {
+	return c.createServer(name, group, addr, desc, &initialCredential{winUser, winPass})
+}
+
+type initialCredential struct{ user, password string }
+
+func (c *Core) createServer(name, group, addr, desc string, credential *initialCredential) (*store.Server, *store.Credential, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 100 {
-		return nil, errors.New("服务器名称不能为空，且不超过 100 个字符")
+		return nil, nil, errors.New("服务器名称不能为空，且不超过 100 个字符")
 	}
 	a, err := NormalizeAddress(addr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := c.Now()
 	s := &store.Server{ID: ids.New(), Name: name, Group: strings.TrimSpace(group), Address: a,
 		Description: strings.TrimSpace(desc), CreatedAt: now, UpdatedAt: now}
+	var account *store.Credential
 	err = c.Store.Update(func(st *store.State) error {
 		if st.ServerByName(name) != nil {
 			return fmt.Errorf("服务器 %q 已存在", name)
 		}
 		st.Servers = append(st.Servers, s)
+		if credential != nil {
+			var err error
+			account, err = c.setCredential(st, s.ID, "", credential.user, credential.password)
+			return err
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s, nil
+	return s, account, nil
 }
 
 // UpdateServer 修改服务器信息。地址变化时清空公钥指纹（换了机器需要重新记录）。

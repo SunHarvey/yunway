@@ -122,7 +122,7 @@ func TestAdminFlow(t *testing.T) {
 	}
 
 	// 添加服务器
-	st, loc, _ := e.post("/admin/servers", url.Values{"csrf": {csrf}, "name": {"web1"}, "group": {"生产"}, "address": {"10.0.0.5"}})
+	st, loc, _ := e.post("/admin/servers", url.Values{"csrf": {csrf}, "name": {"web1"}, "group": {"生产"}, "address": {"10.0.0.5"}, "win_user": {"administrator"}, "win_password": {"Before-change"}})
 	if st != http.StatusSeeOther || !strings.HasPrefix(loc, "/admin/servers/") {
 		t.Fatalf("添加服务器失败: %d %s", st, loc)
 	}

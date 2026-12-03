@@ -975,13 +975,15 @@ func (h *Handler) serverCreate(x *req) {
 		x.back("/admin/servers/new", err, "")
 		return
 	}
-	s, err := h.c.CreateServer(f.Get("name"), f.Get("group"), address, f.Get("description"))
+	s, cr, err := h.c.CreateServerWithCredential(f.Get("name"), f.Get("group"), address, f.Get("description"), f.Get("win_user"), f.Get("win_password"))
 	if err != nil {
 		x.back("/admin/servers/new", err, "")
 		return
 	}
 	h.audit2(x, core.AuditEntry{Action: "admin.server.create", ServerID: s.ID, ServerName: s.Name, Detail: s.Address})
-	x.back("/admin/servers/"+s.ID+"#credentials", nil, "已添加服务器。请配置 Windows 凭据，让有权限的用户能够连接。")
+	h.audit2(x, core.AuditEntry{Action: "admin.credential.set", ServerID: s.ID, ServerName: s.Name,
+		Detail: fmt.Sprintf("Windows 账号 %s 版本 %d", cr.Username, cr.Version)})
+	x.back("/admin/servers/"+s.ID, nil, "已添加服务器并保存默认 Windows 凭据。")
 }
 
 type credView struct {

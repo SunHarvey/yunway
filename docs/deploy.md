@@ -94,7 +94,7 @@ journalctl -u yunway-gate@a -f
 ## 5. 第一次使用
 
 1. 在控制台点自己的名字，**修改密码并开启二次验证**。
-2. **服务器** → 添加服务器（名称、分组、地址：和 Gate 同一个 VPC 的填内网 IP，否则填公网 IP），然后在服务器页面设置 Windows 账号。Windows 需要开启"仅允许运行使用网络级别身份验证的远程桌面的计算机连接"（NLA，Windows 默认开启）。可以先运行 `sudo -u yunway yunway-gate server probe -name 服务器名` 确认 Gate 能连上、使用 NLA，并核对证书指纹（核对方法见 [运维手册](operations.md)）。
+2. **服务器** → 添加服务器，在同一表单填写名称、地址（同 VPC 用内网 IP，否则用公网 IP）、端口（默认 3389）、Windows 账号和密码。默认凭据加密保存；如需专用账号，可在服务器详情中另行分配。Windows 需要开启"仅允许运行使用网络级别身份验证的远程桌面的计算机连接"（NLA，Windows 默认开启）。可以先运行 `sudo -u yunway yunway-gate server probe -name 服务器名` 确认 Gate 能连上、使用 NLA，并核对证书指纹（核对方法见 [运维手册](operations.md)）。
 3. **用户** → 新建使用者，在用户页面勾选可以访问的分组或服务器。
 4. 把 Windows 服务器安全组里的 3389 改成只允许 Gate：走内网的放行 Gate 的内网 IP，走公网的放行 Gate 的公网出口 IP（见 [环境准备](setup.md)）。
 5. 用此部署的网关地址打包云栈客户端，再将安装包发给使用者。打包命令见[客户端说明](client.md)。

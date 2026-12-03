@@ -76,63 +76,71 @@ func mergeAccounts(st *store.State, keys *secret.Keyring) error {
 
 // SetCredential 分配或更新账号。已有账号可以留空密码以复用当前凭据。
 func (c *Core) SetCredential(serverID, userID, winUser, winPass string) (*store.Credential, error) {
-	winUser = strings.TrimSpace(winUser)
 	var account *store.Credential
 	err := c.Store.Update(func(st *store.State) error {
-		srv := st.ServerByID(serverID)
-		if srv == nil {
-			return ErrServerUnknown
-		}
-		if userID != "" && st.UserByID(userID) == nil {
-			return store.ErrNotFound
-		}
-		if srv.AccountName(winUser) == "" {
-			return errors.New("Windows 用户名不能为空")
-		}
-		var previous *store.Credential
-		for _, cr := range st.CredentialsOfServer(serverID) {
-			if srv.AccountName(cr.Username) == srv.AccountName(winUser) {
-				account = cr
-			}
-			if slices.Contains(cr.Bindings, userID) {
-				previous = cr
-			}
-		}
-		if account == nil {
-			if winPass == "" {
-				return errors.New("新账号需要提供 Windows 密码")
-			}
-			account = &store.Credential{ID: ids.New(), ServerID: serverID, Username: winUser}
-			st.Credentials = append(st.Credentials, account)
-		} else if winPass != "" {
-			current, err := c.DecryptCredentialPassword(account.ID, account.PasswordEnc)
-			if err != nil {
-				return err
-			}
-			if current == winPass {
-				winPass = ""
-			} else if previous != account {
-				return errors.New("这个账号已有不同的密码，分配已有账号时请留空密码")
-			} else if account.Pending != nil {
-				return errors.New("请等待当前改密任务确认后再修改密码")
-			}
-		}
-		if winPass != "" {
-			enc, err := c.EncryptCredentialPassword(account.ID, winPass)
-			if err != nil {
-				return err
-			}
-			account.PasswordEnc = enc
-			account.Version++
-			account.UpdatedAt = c.Now()
-		}
-		if previous != account {
-			if previous != nil {
-				st.Unbind(previous, userID)
-			}
-			account.Bindings = append(account.Bindings, userID)
-		}
-		return nil
+		var err error
+		account, err = c.setCredential(st, serverID, userID, winUser, winPass)
+		return err
 	})
 	return account, err
+}
+
+// setCredential runs inside the caller's state transaction.
+func (c *Core) setCredential(st *store.State, serverID, userID, winUser, winPass string) (*store.Credential, error) {
+	winUser = strings.TrimSpace(winUser)
+	var account *store.Credential
+	srv := st.ServerByID(serverID)
+	if srv == nil {
+		return nil, ErrServerUnknown
+	}
+	if userID != "" && st.UserByID(userID) == nil {
+		return nil, store.ErrNotFound
+	}
+	if srv.AccountName(winUser) == "" {
+		return nil, errors.New("Windows 用户名不能为空")
+	}
+	var previous *store.Credential
+	for _, cr := range st.CredentialsOfServer(serverID) {
+		if srv.AccountName(cr.Username) == srv.AccountName(winUser) {
+			account = cr
+		}
+		if slices.Contains(cr.Bindings, userID) {
+			previous = cr
+		}
+	}
+	if account == nil {
+		if winPass == "" {
+			return nil, errors.New("新账号需要提供 Windows 密码")
+		}
+		account = &store.Credential{ID: ids.New(), ServerID: serverID, Username: winUser}
+		st.Credentials = append(st.Credentials, account)
+	} else if winPass != "" {
+		current, err := c.DecryptCredentialPassword(account.ID, account.PasswordEnc)
+		if err != nil {
+			return nil, err
+		}
+		if current == winPass {
+			winPass = ""
+		} else if previous != account {
+			return nil, errors.New("这个账号已有不同的密码，分配已有账号时请留空密码")
+		} else if account.Pending != nil {
+			return nil, errors.New("请等待当前改密任务确认后再修改密码")
+		}
+	}
+	if winPass != "" {
+		enc, err := c.EncryptCredentialPassword(account.ID, winPass)
+		if err != nil {
+			return nil, err
+		}
+		account.PasswordEnc = enc
+		account.Version++
+		account.UpdatedAt = c.Now()
+	}
+	if previous != account {
+		if previous != nil {
+			st.Unbind(previous, userID)
+		}
+		account.Bindings = append(account.Bindings, userID)
+	}
+	return account, nil
 }
