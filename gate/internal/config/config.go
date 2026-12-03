@@ -307,6 +307,6 @@ func Example() *Config {
 	c.API.TLSCert = "/etc/yunway/tls/fullchain.pem"
 	c.API.TLSKey = "/etc/yunway/tls/privkey.pem"
 	c.Admin.AllowedCIDRs = []string{"203.0.113.10/32"}
-	c.Client.LatestVersion = "0.1.0"
+	c.Client.LatestVersion = "0.1.7"
 	return c
 }

@@ -14,7 +14,7 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 需要 Windows，以及 Visual Studio 2022（勾选".NET 桌面开发"）或 Build Tools 2022（勾选".NET 桌面生成工具"，并包含 .NET Framework 4.8 目标包和 SDK）。远程桌面控件的引用需要完整版 MSBuild 和 SDK 里的 `AxImp.exe`，`dotnet build` 不支持。
 
 - 用 Visual Studio 打开 `client/Yunway.Client.sln`，按 F5 运行。Debug 默认连接本机调试网关 `http://127.0.0.1:18443`。
-- 打包发布：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1 -GateUrl https://gate.example.com`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号.zip`。
+- 打包发布：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1 -GateUrl https://gate.example.com`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号-源码标识-压缩包摘要.zip`。
 
 将示例地址换成部署的 Gate 地址，可包含端口。发布时网关会编译进 EXE。直接编译 Release 时，用 MSBuild 参数 `/p:YunwayGateUrl=https://gate.example.com` 指定地址。从 mstscax.dll 生成互操作程序集时 MSBuild 会对 `get_UIParentWindowHandle` 报几十条 MSB3305，属正常情况，项目里已用 `ResolveComReferenceSilent` 关掉。
 
@@ -88,7 +88,7 @@ client/check/check.sh
 
 检查不覆盖：远程桌面控件的真实行为（连接、自动填密码、证书比对、全屏、分辨率）、界面布局、DPAPI 加密保存。控件发出的令牌可以用上一节的 Windows 脚本验证，其余仍要按 [联调测试清单](testing.md) 在 Windows 上测试。
 
-发布新版本时：修改 `Properties/AssemblyInfo.cs` 里的版本号，再把 Gate 配置里的 `client.latest_version` 和 `client.download_url` 改成新版本，客户端会在状态栏提示更新。
+发布新版本时递增 `Properties/AssemblyInfo.cs` 里的版本号。打包脚本会输出 ZIP 的 SHA-256，包内的 `build-info.json` 记录版本、源码提交、网关和程序 SHA-256。使用源码归档打包时可通过 `-SourceCommit` 指定完整提交号，未提供时文件名标记为 `archive`。上传 ZIP 并确认下载成功后，再将 Gate 配置的 `client.latest_version` 和 `client.download_url` 指向这次发布。
 
 ## 使用
 
