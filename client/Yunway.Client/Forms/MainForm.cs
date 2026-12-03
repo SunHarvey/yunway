@@ -79,7 +79,7 @@ namespace Yunway.Client.Forms
                 _settings.SidebarCollapsed = collapsed;
                 _settings.Save();
                 UpdateGroupVisibility();
-                CurrentTab()?.FocusSession();
+                if (_secondary == null && !_rail.ContainsFocus) CurrentTab()?.FocusSession();
             };
             _rail.Navigate += Navigate;
             _workspace = new ServerWorkspace(_rail.Groups);

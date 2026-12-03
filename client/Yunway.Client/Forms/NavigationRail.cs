@@ -14,7 +14,8 @@ namespace Yunway.Client.Forms
         private readonly ToolTip _tips = new ToolTip();
         private readonly Panel _groupHost = new Panel { Dock = DockStyle.Fill };
         private readonly Panel _groupDivider;
-        private readonly LogoButton _logo;
+        private readonly RailToggleButton _logo;
+        private readonly RailToggleButton _toggle;
         private readonly Label _brandName;
         private readonly Label _profileName;
         private bool _isCollapsed;
@@ -35,7 +36,7 @@ namespace Yunway.Client.Forms
                 try
                 {
                     // Keep the same controls and their state. The parent still owns Groups.Visible.
-                    if (value && _groupHost.ContainsFocus) _logo.Focus();
+                    if (value && _groupHost.ContainsFocus) _toggle.Focus();
                     _groupHost.Visible = !value;
                     if (_groupDivider != null) _groupDivider.Visible = !value;
                     _brandName.Visible = !value;
@@ -46,7 +47,7 @@ namespace Yunway.Client.Forms
                         _tips.SetToolTip(button, value ? button.Text : null);
                         button.Invalidate();
                     }
-                    UpdateLogoAction();
+                    UpdateToggleAction();
                     Width = value ? _logo.Width + _logo.Left * 2 + Padding.Horizontal : _expandedWidth;
                 }
                 finally { ResumeLayout(true); }
@@ -60,11 +61,24 @@ namespace Yunway.Client.Forms
             Width = 168;
             Padding = new Padding(10, 14, 10, 12);
             BackColor = Ui.Ice;
-            var brand = new Panel { Dock = DockStyle.Top, Height = 51, TabIndex = 0 };
+            var brand = new Panel { Dock = DockStyle.Top, Height = signedIn ? 78 : 51, TabIndex = 0 };
             using (var image = Ui.BrandLogo(34))
-                _logo = new LogoButton { Location = new Point(5, 4), Size = image.Size, BackgroundImage = image.Image };
-            _logo.Click += (s, e) => IsCollapsed = !IsCollapsed;
-            UpdateLogoAction();
+                _logo = new RailToggleButton { Location = new Point(5, 4), Size = image.Size, BackgroundImage = image.Image };
+            _toggle = _logo;
+            if (signedIn)
+            {
+                brand.Padding = new Padding(0, 0, 0, 6);
+                _toggle = new RailToggleButton { Dock = DockStyle.Bottom, Height = 28,
+                    BackColor = Color.FromArgb(246, 251, 255), ForeColor = Ui.Accent };
+                _toggle.FlatAppearance.BorderSize = 1;
+                _toggle.FlatAppearance.BorderColor = Ui.Hover;
+                brand.Controls.Add(_toggle);
+                _logo.TabStop = false;
+                _logo.AccessibleName = "云栈";
+                _logo.Click += (s, e) => _toggle.PerformClick();
+            }
+            _toggle.Click += (s, e) => IsCollapsed = !IsCollapsed;
+            UpdateToggleAction();
             _brandName = new Label { Location = new Point(46, 4), Size = new Size(70, 34), Text = "云栈",
                 Font = Ui.TitleFont, ForeColor = Ui.Accent, TextAlign = ContentAlignment.MiddleLeft };
             brand.Controls.Add(_logo);
@@ -112,10 +126,16 @@ namespace Yunway.Client.Forms
 
         private static readonly Font AvatarFont = new Font("Segoe MDL2 Assets", 11);
 
-        private void UpdateLogoAction()
+        private void UpdateToggleAction()
         {
-            _logo.AccessibleName = IsCollapsed ? "展开侧栏" : "收起侧栏";
-            _tips.SetToolTip(_logo, _logo.AccessibleName);
+            string action = IsCollapsed ? "展开侧栏" : "收起侧栏";
+            _toggle.AccessibleName = action;
+            _tips.SetToolTip(_toggle, action);
+            if (_toggle != _logo)
+            {
+                _toggle.Text = IsCollapsed ? "展开" : "收起侧栏";
+                _tips.SetToolTip(_logo, action);
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -150,9 +170,9 @@ namespace Yunway.Client.Forms
             }
         }
 
-        private sealed class LogoButton : Button
+        private sealed class RailToggleButton : Button
         {
-            public LogoButton()
+            public RailToggleButton()
             {
                 FlatStyle = FlatStyle.Flat;
                 FlatAppearance.BorderSize = 0;
