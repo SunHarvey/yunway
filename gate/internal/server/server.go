@@ -206,28 +206,34 @@ func backgroundJobs(ctx context.Context, c *core.Core) {
 // DailyBackup 每天把状态文件复制一份到 data_dir/backups，并删除超过保留天数的备份。
 // 当天已经备份过时不重复备份，返回空路径。
 func DailyBackup(c *core.Core) (string, error) {
+	if c.Cfg.Backup.KeepDays <= 0 {
+		return "", nil
+	}
 	dir := filepath.Join(c.Cfg.DataDir, "backups")
 	name := "state-" + c.Now().Format("2006-01-02") + ".json"
 	path := filepath.Join(dir, name)
-	if _, err := os.Stat(path); err == nil {
-		return "", nil
-	}
-	if err := c.Store.CopyTo(path); err != nil {
+	written, err := c.Store.EnsureBackup(path)
+	if err != nil {
 		return "", err
+	}
+	if !written {
+		path = ""
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return path, nil
+		return path, err
 	}
 	var names []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "state-") && strings.HasSuffix(e.Name(), ".json") {
+		if _, err := time.Parse("state-2006-01-02.json", e.Name()); err == nil && !e.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
 	sort.Strings(names)
 	for len(names) > c.Cfg.Backup.KeepDays {
-		os.Remove(filepath.Join(dir, names[0]))
+		if err := os.Remove(filepath.Join(dir, names[0])); err != nil && !os.IsNotExist(err) {
+			return path, err
+		}
 		names = names[1:]
 	}
 	return path, nil

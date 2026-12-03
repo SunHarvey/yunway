@@ -77,3 +77,43 @@ func TestStartupLogRetention(t *testing.T) {
 		})
 	}
 }
+
+func TestDailyBackupRepairsInvalidSnapshot(t *testing.T) {
+	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Backup.KeepDays = 2 })
+	path, err := DailyBackup(c)
+	if err != nil || path == "" {
+		t.Fatalf("initial backup: %q %v", path, err)
+	}
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.CreateUser("added", "", "Local-Test-Password-321", false); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := DailyBackup(c); name != "" || err != nil {
+		t.Fatalf("duplicate: %q %v", name, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(old) {
+		t.Fatal("valid snapshot was replaced")
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := DailyBackup(c); name != path || err != nil {
+		t.Fatalf("repair: %q %v", name, err)
+	}
+	want, err := os.ReadFile(c.Store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.Store.Path(), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store.CopyTo(path); err == nil {
+		t.Fatal("invalid source copied")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(want) {
+		t.Fatal("last good snapshot lost")
+	}
+}

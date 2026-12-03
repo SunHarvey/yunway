@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -190,12 +191,15 @@ func (s *Store) readFile() (*State, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var st State
-	dec := json.NewDecoder(f)
-	if err := dec.Decode(&st); err != nil {
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := decodeState(b)
+	if err != nil {
 		return nil, nil, fmt.Errorf("解析状态文件失败: %w", err)
 	}
-	return &st, fi, nil
+	return st, fi, nil
 }
 
 func (s *Store) reloadIfChanged(force bool) error {
@@ -241,12 +245,16 @@ func writeJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	return writeAtomic(path, append(b, '\n'))
+}
+
+func writeAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	if _, err := f.Write(b); err != nil {
 		f.Close()
 		return err
@@ -269,7 +277,11 @@ func writeJSON(path string, value any) error {
 }
 
 func (s *Store) withLock(fn func() error) error {
-	f, err := os.OpenFile(s.lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	return withFileLock(s.lockPath, fn)
+}
+
+func withFileLock(path string, fn func() error) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
@@ -283,16 +295,69 @@ func (s *Store) withLock(fn func() error) error {
 
 // CopyTo 把当前状态文件复制到 dst（用于备份），复制期间持有文件锁。
 func (s *Store) CopyTo(dst string) error {
-	return s.withLock(func() error {
+	_, err := s.copyBackup(dst, false)
+	return err
+}
+
+// EnsureBackup preserves a valid daily snapshot, or atomically replaces an incomplete one.
+func (s *Store) EnsureBackup(dst string) (bool, error) { return s.copyBackup(dst, true) }
+
+func decodeState(b []byte) (*State, error) {
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return nil, err
+	}
+	if st.Version != 1 && st.Version != 2 {
+		return nil, fmt.Errorf("不支持的数据版本 %d", st.Version)
+	}
+	if slices.Contains(st.Users, nil) || slices.Contains(st.Servers, nil) ||
+		slices.Contains(st.Credentials, nil) || slices.Contains(st.Grants, nil) {
+		return nil, errors.New("状态文件包含空记录")
+	}
+	return &st, nil
+}
+
+func validateBackup(b []byte) error {
+	st, err := decodeState(b)
+	if err != nil {
+		return err
+	}
+	// Pre-migration snapshots can still be restored.
+	if st.Version == 1 {
+		return nil
+	}
+	return st.validate()
+}
+
+func (s *Store) copyBackup(dst string, keepValid bool) (bool, error) {
+	written := false
+	err := s.withLock(func() error {
+		if keepValid {
+			b, err := os.ReadFile(dst)
+			switch {
+			case err == nil && validateBackup(b) == nil:
+				return nil
+			case err != nil && !errors.Is(err, os.ErrNotExist):
+				return err
+			}
+		}
 		b, err := os.ReadFile(s.path)
 		if err != nil {
 			return err
 		}
+		if err := validateBackup(b); err != nil {
+			return fmt.Errorf("备份源数据无效: %w", err)
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}
-		return os.WriteFile(dst, b, 0o600)
+		if err := writeAtomic(dst, b); err != nil {
+			return err
+		}
+		written = true
+		return nil
 	})
+	return written, err
 }
 
 func (st *State) clone() (*State, error) {
