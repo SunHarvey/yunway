@@ -1,9 +1,11 @@
 {{define "content"}}
 {{$u := .Data.U}}
-<p class="crumb"><a href="/admin/users">用户</a> / {{$u.Username}}</p>
-<h1>{{$u.DisplayName}} <small>{{$u.Username}}</small>
-  {{if $u.IsAdmin}}<span class="tag info">管理员</span>{{end}}
-  {{if $u.Disabled}}<span class="tag bad">已禁用</span>{{end}}</h1>
+<header class="page-head">
+  <div><p class="crumb"><a href="/admin/users">用户管理</a> / {{$u.Username}}</p>
+  <h1>{{$u.DisplayName}}</h1>
+  <p class="muted">{{$u.Username}} {{if $u.IsAdmin}}<span class="tag info">管理员</span>{{else}}<span class="tag">普通用户</span>{{end}} {{if $u.Disabled}}<span class="tag bad">已禁用</span>{{end}}</p></div>
+  <a class="button primary" href="/admin/grants?user={{$u.ID}}">管理授权</a>
+</header>
 
 <div class="cols">
 <section>
@@ -48,21 +50,8 @@
 </section>
 
 <section>
-  <h2>授权</h2>
-  <form method="post" action="/admin/users/{{$u.ID}}/grants" class="card">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    {{if .Data.Groups}}
-    <div class="label">按分组授权（以后加入该分组的服务器自动生效）</div>
-    <div class="checks">
-      {{range .Data.Groups}}<label class="check"><input type="checkbox" name="group" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}}</label>{{end}}
-    </div>
-    {{end}}
-    <div class="label">按服务器授权</div>
-    <div class="checks">
-      {{range .Data.Servers}}<label class="check"><input type="checkbox" name="server" value="{{.Value}}" {{if .Checked}}checked{{end}}> {{.Label}}</label>{{else}}<p class="muted">还没有服务器。</p>{{end}}
-    </div>
-    <button class="primary">保存授权</button>
-  </form>
+  <h2>访问授权</h2>
+  <div class="card">客户端可见 {{.Data.Visible}} 台服务器。</div>
 
   {{if .Data.Credentials}}
   <h2>专用 Windows 账号</h2>

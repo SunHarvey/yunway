@@ -1,0 +1,17 @@
+{{define "content"}}
+<header class="page-head"><div><p class="crumb"><a href="/admin/servers">Windows 服务器</a> / 添加服务器</p><h1>添加 Windows 服务器</h1></div></header>
+<form method="post" action="/admin/servers" class="card console-form" data-server-create>
+  <h2>服务器信息</h2>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="form-grid">
+    <label>服务器名称<input name="name" required maxlength="100" placeholder="例如 测试工作站 02"></label>
+    <label>分组（可选）<input name="group" list="create-groups" autocomplete="off" aria-describedby="group-notice" placeholder="选择或输入分组"></label>
+    <label>Gate 可达的主机名或 IP<input name="address" required placeholder="例如 win-02.example 或 2001:db8::10"></label>
+    <label>RDP 端口<input name="port" type="number" value="3389" min="1" max="65535" required></label>
+  </div>
+  <datalist id="create-groups">{{range $name, $count := .Data}}<option value="{{$name}}" data-group-users="{{$count}}"></option>{{end}}</datalist>
+  <p class="muted" id="group-notice" aria-live="polite" data-group-notice>加入分组后，已获该分组授权的用户会自动获得访问权限。</p>
+  <label>说明（可选）<input name="description"></label>
+  <div class="actions"><a class="button" href="/admin/servers">取消</a><button type="submit" class="primary">添加服务器</button></div>
+</form>
+{{end}}

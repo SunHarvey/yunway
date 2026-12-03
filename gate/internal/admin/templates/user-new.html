@@ -1,0 +1,15 @@
+{{define "content"}}
+<header class="page-head"><div><p class="crumb"><a href="/admin/users">用户管理</a> / 创建用户</p><h1>创建用户</h1></div></header>
+<form method="post" action="/admin/users" class="card console-form">
+  <h2>云栈账号</h2>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="form-grid">
+    <label>用户名<input name="username" required pattern="[A-Za-z0-9._\-]{2,64}" maxlength="64" title="字母、数字、点、下划线、减号，2-64 位" autocomplete="off" placeholder="例如 li.ming"></label>
+    <label>显示名<input name="display_name" placeholder="例如 李明"></label>
+    <label>角色<select name="is_admin"><option value="" selected>普通用户</option><option value="on">管理员 · 可登录后台</option></select></label>
+    <label>初始密码（可选）<input name="password" type="password" autocomplete="new-password" placeholder="留空则自动生成"></label>
+  </div>
+  <p class="muted">自动生成的初始密码只在创建成功时显示一次。服务器访问权限在授权页单独设置。</p>
+  <div class="actions"><a class="button" href="/admin/users">取消</a><button type="submit" class="primary">创建用户</button></div>
+</form>
+{{end}}

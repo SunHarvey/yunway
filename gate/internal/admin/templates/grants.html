@@ -1,0 +1,38 @@
+{{define "content"}}
+<header class="page-head">
+  <div><h1>访问授权</h1><p class="muted">选择一个云栈用户，设置其客户端可见的 Windows 服务器。</p></div>
+</header>
+{{$u := .Data.User}}
+{{if $u}}
+<form method="get" action="/admin/grants" class="card console-form" data-grant-user>
+  <label>授权用户<select name="user" aria-description="更改所选用户将打开该用户的授权页面。">
+    {{range .Data.Users}}<option value="{{.ID}}"{{if eq .ID $u.ID}} selected{{end}}>{{.DisplayName}} · {{.Username}}</option>{{end}}
+  </select></label>
+  <button type="submit">查看授权</button>
+</form>
+<form method="post" action="/admin/users/{{$u.ID}}/grants" data-grant-form>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="grant-grid">
+    <section class="card grant-card">
+      <h2>{{template "console-icon" "folder"}} 按分组授权</h2>
+      <p class="muted">包含现在和今后加入分组的服务器。</p>
+      {{range .Data.Groups}}
+      <label class="check grant-row"><input type="checkbox" name="group" value="{{.Name}}"{{if .Checked}} checked{{end}}><span>{{.Name}}</span><small class="muted">{{.Count}} 台</small></label>
+      {{else}}<p class="muted">还没有服务器分组。</p>{{end}}
+    </section>
+    <section class="card grant-card">
+      <h2>{{template "console-icon" "monitor"}} 按服务器授权</h2>
+      <p class="muted">只勾选需要单独授权的服务器；与分组授权合并计算。</p>
+      {{range .Data.Servers}}
+      <label class="check grant-row"><input type="checkbox" name="server" value="{{.Server.ID}}" data-server-group="{{.Server.Group}}"{{if .Checked}} checked{{end}}><span>{{.Server.Name}}</span><small class="muted" data-server-group-label{{if .Inherited}} hidden{{end}}>{{if .Server.Group}}{{.Server.Group}}{{else}}未分组{{end}}</small><small data-inherited{{if not .Inherited}} hidden{{end}}><span class="tag info">已由分组覆盖</span></small></label>
+      {{else}}<p class="muted">还没有服务器。<a href="/admin/servers/new">添加服务器</a></p>{{end}}
+    </section>
+  </div>
+  <div class="grant-footer">
+    <strong aria-live="polite">{{$u.DisplayName}}将可见 <output data-grant-count>{{.Data.Visible}}</output> 台服务器</strong>
+    <div class="actions"><button type="reset">还原选择</button><button type="submit" class="primary">保存授权</button></div>
+  </div>
+</form>
+<p class="muted">收回授权后，客户端下次同步时会移除相应服务器。如需断开正在进行的连接，请前往<a href="/admin/sessions">在线会话</a>。</p>
+{{else}}<p class="card">还没有用户。<a href="/admin/users/new">创建用户</a></p>{{end}}
+{{end}}

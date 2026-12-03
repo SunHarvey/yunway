@@ -1,27 +1,21 @@
 {{define "content"}}
-<h1>用户</h1>
+<header class="page-head">
+  <div><h1>用户管理</h1><p class="muted">{{len .Data.Rows}} 位用户 · {{.Data.Authorized}} 位已获得服务器访问权限</p></div>
+  <a class="button primary" href="/admin/users/new">＋ 创建用户</a>
+</header>
+<div class="table-card">
 <table>
-  <tr><th>用户名</th><th>显示名</th><th>角色</th><th>二次验证</th><th>状态</th><th>授权</th><th>创建时间</th></tr>
-  {{range .Data}}
+  <thead><tr><th scope="col">用户</th><th scope="col">角色</th><th scope="col">可见服务器</th><th scope="col">操作</th></tr></thead>
+  <tbody>
+  {{range .Data.Rows}}
   <tr>
-    <td><a href="/admin/users/{{.U.ID}}">{{.U.Username}}</a></td>
-    <td>{{.U.DisplayName}}</td>
-    <td>{{if .U.IsAdmin}}<span class="tag info">管理员</span>{{else}}使用者{{end}}</td>
-    <td>{{if .U.TOTPSecretEnc}}<span class="tag good">已开启</span>{{else}}<span class="tag warn">未开启</span>{{end}}</td>
-    <td>{{if .U.Disabled}}<span class="tag bad">已禁用</span>{{else}}正常{{end}}</td>
-    <td>{{.Grants}} 条</td>
-    <td>{{fmtTime .U.CreatedAt}}</td>
+    <td><a class="entity" href="/admin/users/{{.U.ID}}"><span class="entity-icon" aria-hidden="true">{{printf "%.1s" .U.DisplayName}}</span><span class="entity-copy"><strong>{{.U.DisplayName}}</strong><small class="muted">{{.U.Username}}</small></span></a></td>
+    <td>{{if .U.IsAdmin}}<span class="tag info">管理员</span>{{else}}普通用户{{end}} {{if .U.Disabled}}<span class="tag bad">已禁用</span>{{end}}</td>
+    <td>{{.Visible}} 台</td>
+    <td><a href="/admin/grants?user={{.U.ID}}" aria-label="管理授权：{{.U.DisplayName}}（{{.U.Username}}）">管理授权</a></td>
   </tr>
-  {{end}}
+  {{else}}<tr><td colspan="4" class="muted">还没有用户。</td></tr>{{end}}
+  </tbody>
 </table>
-
-<h2>新建用户</h2>
-<form method="post" action="/admin/users" class="card grid">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>用户名<input name="username" required pattern="[A-Za-z0-9._\-]{2,64}" title="字母、数字、点、下划线、减号，2-64 位"></label>
-  <label>显示名<input name="display_name" placeholder="例如 张三"></label>
-  <label>初始密码<input name="password" type="password" autocomplete="new-password" placeholder="不填则自动生成"></label>
-  <label class="check"><input type="checkbox" name="is_admin"> 管理员（可以登录控制台）</label>
-  <div><button class="primary">创建</button></div>
-</form>
+</div>
 {{end}}

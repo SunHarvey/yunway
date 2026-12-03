@@ -1,11 +1,14 @@
 {{define "content"}}
 {{$s := .Data.S}}{{$csrf := .CSRF}}
-<p class="crumb"><a href="/admin/servers">服务器</a> / {{$s.Name}}</p>
-<h1>{{$s.Name}} <small>{{$s.Address}}</small></h1>
+<header class="page-head">
+  <div><p class="crumb"><a href="/admin/servers">Windows 服务器</a> / {{$s.Name}}</p>
+  <h1>{{$s.Name}}</h1><p class="muted">{{$s.Address}}{{if $s.Group}} · {{$s.Group}}{{end}}</p></div>
+  {{if not .Data.Credentials}}<a class="button primary" href="#credentials">配置 Windows 凭据</a>{{end}}
+</header>
 
 <div class="cols">
 <section>
-  <h2>Windows 账号</h2>
+  <h2 id="credentials">Windows 凭据</h2>
   {{if .Data.Credentials}}
   <table>
     <tr><th>适用于</th><th>Windows 用户名</th><th>版本</th><th>更新时间</th><th>自动改密</th><th></th></tr>
@@ -45,7 +48,7 @@
   </form>
 
   <h2>可以访问的用户</h2>
-  <p>{{range .Data.Granted}}<a class="tag" href="/admin/users/{{.ID}}">{{.Username}}</a> {{else}}<span class="muted">还没有用户被授权。在用户页面里授权。</span>{{end}}</p>
+  <p>{{range .Data.Granted}}<a class="tag" href="/admin/users/{{.ID}}">{{.Username}}</a> {{else}}<span class="muted">还没有用户被授权。<a href="/admin/grants">管理访问授权</a></span>{{end}}</p>
 
   <h2>在线会话</h2>
   {{template "online" dict "Sessions" .Data.Sessions "CSRF" .CSRF "Back" (print "/admin/servers/" $s.ID)}}

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"yunway/gate/internal/admin"
 	"yunway/gate/internal/core"
 	"yunway/gate/internal/proxy"
+	"yunway/gate/internal/server"
 	"yunway/gate/internal/testutil"
 )
 
@@ -30,13 +30,11 @@ type env struct {
 func newEnv(t *testing.T, cidrs ...string) *env {
 	c := testutil.NewCore(t)
 	c.Cfg.Admin.AllowedCIDRs = cidrs
-	h, err := admin.New(c)
+	h, err := server.NewHTTPHandler(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	h.Register(mux)
-	ts := httptest.NewServer(mux)
+	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
 	cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -69,6 +67,20 @@ func (e *env) post(path string, form url.Values) (int, string, string) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header.Get("Location"), string(b)
+}
+
+func TestGrantPageRequiresAdminSession(t *testing.T) {
+	e := newEnv(t)
+	if status, _ := e.get("/admin/grants"); status != http.StatusFound {
+		t.Fatalf("unauthenticated grants status = %d, want 302", status)
+	}
+	e.login("boss", "Boss-Pass-123")
+	if status, body := e.get("/admin/grants"); status != http.StatusOK || !strings.Contains(body, "授权用户") {
+		t.Fatalf("grants page status = %d; missing user picker", status)
+	}
+	if status, _ := e.get("/admin/grants?user=missing"); status != http.StatusNotFound {
+		t.Fatalf("unknown user status = %d, want 404", status)
+	}
 }
 
 var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
@@ -138,7 +150,7 @@ func TestAdminFlow(t *testing.T) {
 	if !e.c.Store.Snapshot().IsGranted(bob.ID, srv.ID) {
 		t.Fatal("授权未生效")
 	}
-	if st, body := e.get("/admin/users/" + bob.ID); st != 200 || !strings.Contains(body, "checked") {
+	if st, body := e.get("/admin/users/" + bob.ID); st != 200 || !strings.Contains(body, `/admin/grants?user=`+bob.ID) {
 		t.Fatalf("用户详情渲染失败: %d", st)
 	}
 

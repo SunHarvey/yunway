@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -82,6 +83,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	post("/admin/logout", h.logout)
 
 	get("/admin/users", h.users)
+	get("/admin/users/new", func(x *req) { x.page(h, "user-new", "创建用户", "users", nil) })
 	post("/admin/users", h.userCreate)
 	get("/admin/users/{id}", h.userDetail)
 	post("/admin/users/{id}", h.userUpdate)
@@ -91,8 +93,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	post("/admin/users/{id}/logout", h.userLogoutAll)
 	post("/admin/users/{id}/grants", h.userGrants)
 	post("/admin/users/{id}/delete", h.userDelete)
+	get("/admin/grants", h.grants)
 
 	get("/admin/servers", h.servers)
+	get("/admin/servers/new", h.serverNew)
 	post("/admin/servers", h.serverCreate)
 	get("/admin/servers/{id}", h.serverDetail)
 	post("/admin/servers/{id}", h.serverUpdate)
@@ -232,6 +236,7 @@ func (x *req) page(h *Handler, name, title, nav string, data any) {
 
 // back 重定向回某个页面并带上提示信息。
 func (x *req) back(path string, err error, okMsg string) {
+	path, fragment, hasFragment := strings.Cut(path, "#")
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
@@ -240,6 +245,9 @@ func (x *req) back(path string, err error, okMsg string) {
 		path += sep + "err=" + url.QueryEscape(err.Error())
 	} else if okMsg != "" {
 		path += sep + "ok=" + url.QueryEscape(okMsg)
+	}
+	if hasFragment {
+		path += "#" + fragment
 	}
 	http.Redirect(x.w, x.r, path, http.StatusSeeOther)
 }
@@ -259,6 +267,7 @@ type secretData struct {
 	Items   []secretItem
 	Note    string
 	Back    string
+	Grant   string
 }
 
 type secretItem struct {
@@ -514,25 +523,31 @@ func (h *Handler) dashboard(x *req) {
 // ---------- 用户 ----------
 
 type userRow struct {
-	U      *store.User
-	Grants int
+	U       *store.User
+	Visible int
 }
 
 func (h *Handler) users(x *req) {
 	st := h.c.Store.Snapshot()
-	var rows []userRow
-	for _, u := range st.Users {
-		rows = append(rows, userRow{U: u, Grants: len(st.GrantsOfUser(u.ID))})
+	d := struct {
+		Rows       []userRow
+		Authorized int
+	}{}
+	for _, u := range sortedUsers(st) {
+		n := len(st.GrantedServers(u.ID))
+		d.Rows = append(d.Rows, userRow{U: u, Visible: n})
+		if n > 0 {
+			d.Authorized++
+		}
 	}
-	sort.Slice(rows, func(i, j int) bool { return strings.ToLower(rows[i].U.Username) < strings.ToLower(rows[j].U.Username) })
-	x.page(h, "users", "用户", "users", rows)
+	x.page(h, "users", "用户管理", "users", d)
 }
 
 func (h *Handler) userCreate(x *req) {
 	f := x.r.PostForm
 	u, gen, err := h.c.CreateUser(f.Get("username"), f.Get("display_name"), f.Get("password"), f.Get("is_admin") == "on")
 	if err != nil {
-		x.back("/admin/users", err, "")
+		x.back("/admin/users/new", err, "")
 		return
 	}
 	h.audit2(x, core.AuditEntry{Action: "admin.user.create", UserID: u.ID, Username: u.Username})
@@ -542,16 +557,86 @@ func (h *Handler) userCreate(x *req) {
 			Items:   []secretItem{{Label: "用户名", Value: u.Username}, {Label: "初始密码", Value: gen}},
 			Note:    "密码只显示这一次，请通过安全的方式告诉使用者。",
 			Back:    "/admin/users/" + u.ID,
+			Grant:   grantPath(u.ID),
 		})
 		return
 	}
 	x.back("/admin/users/"+u.ID, nil, "已创建用户")
 }
 
-type grantOption struct {
-	Value   string
-	Label   string
+type groupGrantOption struct {
+	Name    string
+	Count   int
 	Checked bool
+}
+
+type serverGrantOption struct {
+	Server    *store.Server
+	Checked   bool
+	Inherited bool
+}
+
+type grantsData struct {
+	Users   []*store.User
+	User    *store.User
+	Groups  []groupGrantOption
+	Servers []serverGrantOption
+	Visible int
+}
+
+func grantPath(id string) string {
+	return "/admin/grants?user=" + url.QueryEscape(id)
+}
+
+func (h *Handler) grants(x *req) {
+	st := h.c.Store.Snapshot()
+	d := grantsData{Users: sortedUsers(st)}
+	if id := x.r.URL.Query().Get("user"); id != "" {
+		d.User = st.UserByID(id)
+		if d.User == nil {
+			http.NotFound(x.w, x.r)
+			return
+		}
+	} else if len(d.Users) > 0 {
+		d.User = d.Users[0]
+	}
+	if d.User != nil {
+		d.Visible = len(st.GrantedServers(d.User.ID))
+		selectedGroups := map[string]bool{}
+		selectedServers := map[string]bool{}
+		for _, g := range st.GrantsOfUser(d.User.ID) {
+			if g.Group != "" {
+				selectedGroups[g.Group] = true
+			}
+			if g.ServerID != "" {
+				selectedServers[g.ServerID] = true
+			}
+		}
+		counts := map[string]int{}
+		servers := slices.Clone(st.Servers)
+		store.SortServers(servers)
+		for _, s := range servers {
+			counts[s.Group]++
+			d.Servers = append(d.Servers, serverGrantOption{s, selectedServers[s.ID], selectedGroups[s.Group]})
+		}
+		for _, g := range st.Groups() {
+			d.Groups = append(d.Groups, groupGrantOption{g, counts[g], selectedGroups[g]})
+		}
+		// A currently empty group may still carry a saved grant for future servers.
+		for g := range selectedGroups {
+			if counts[g] == 0 {
+				d.Groups = append(d.Groups, groupGrantOption{g, 0, true})
+			}
+		}
+		sort.Slice(d.Groups, func(i, j int) bool { return d.Groups[i].Name < d.Groups[j].Name })
+	}
+	x.page(h, "grants", "访问授权", "grants", d)
+}
+
+func sortedUsers(st *store.State) []*store.User {
+	users := slices.Clone(st.Users)
+	sort.Slice(users, func(i, j int) bool { return strings.ToLower(users[i].Username) < strings.ToLower(users[j].Username) })
+	return users
 }
 
 type userCredView struct {
@@ -562,8 +647,7 @@ type userCredView struct {
 type userDetailData struct {
 	U           *store.User
 	Self        bool
-	Groups      []grantOption
-	Servers     []grantOption
+	Visible     int
 	Credentials []userCredView
 	Sessions    []sessionView
 }
@@ -575,28 +659,7 @@ func (h *Handler) userDetail(x *req) {
 		http.NotFound(x.w, x.r)
 		return
 	}
-	d := userDetailData{U: u, Self: u.ID == x.admin.ID}
-	grants := st.GrantsOfUser(u.ID)
-	has := func(serverID, group string) bool {
-		for _, g := range grants {
-			if (serverID != "" && g.ServerID == serverID) || (group != "" && g.Group == group) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, g := range st.Groups() {
-		d.Groups = append(d.Groups, grantOption{Value: g, Label: g, Checked: has("", g)})
-	}
-	servers := append([]*store.Server(nil), st.Servers...)
-	store.SortServers(servers)
-	for _, s := range servers {
-		label := s.Name
-		if s.Group != "" {
-			label = s.Group + " / " + s.Name
-		}
-		d.Servers = append(d.Servers, grantOption{Value: s.ID, Label: label, Checked: has(s.ID, "")})
-	}
+	d := userDetailData{U: u, Self: u.ID == x.admin.ID, Visible: len(st.GrantedServers(u.ID))}
 	for _, cr := range st.Credentials {
 		if slices.Contains(cr.Bindings, u.ID) {
 			d.Credentials = append(d.Credentials, userCredView{Server: st.ServerByID(cr.ServerID), Cred: cr})
@@ -756,6 +819,8 @@ func (h *Handler) userGrants(x *req) {
 	id := x.r.PathValue("id")
 	f := x.r.PostForm
 	var name string
+	var savedGroups []string
+	var savedServers int
 	err := h.c.Store.Update(func(st *store.State) error {
 		u := st.UserByID(id)
 		if u == nil {
@@ -767,14 +832,24 @@ func (h *Handler) userGrants(x *req) {
 		for _, g := range st.Groups() {
 			groups[g] = true
 		}
+		for _, g := range st.GrantsOfUser(id) {
+			if g.Group != "" {
+				groups[g.Group] = true
+			}
+		}
 		for _, g := range f["group"] {
 			if groups[g] {
 				grants = append(grants, &store.Grant{ID: newID(), UserID: id, Group: g})
+				delete(groups, g)
+				savedGroups = append(savedGroups, g)
 			}
 		}
+		seenServers := map[string]bool{}
 		for _, sid := range f["server"] {
-			if st.ServerByID(sid) != nil {
+			if !seenServers[sid] && st.ServerByID(sid) != nil {
 				grants = append(grants, &store.Grant{ID: newID(), UserID: id, ServerID: sid})
+				seenServers[sid] = true
+				savedServers++
 			}
 		}
 		st.SetGrants(id, grants)
@@ -782,9 +857,13 @@ func (h *Handler) userGrants(x *req) {
 	})
 	if err == nil {
 		h.audit2(x, core.AuditEntry{Action: "admin.user.grants", UserID: id, Username: name,
-			Detail: fmt.Sprintf("分组 %v，服务器 %d 台", f["group"], len(f["server"]))})
+			Detail: fmt.Sprintf("分组 %v，单独授权服务器 %d 台", savedGroups, savedServers)})
 	}
-	x.back("/admin/users/"+id, err, "授权已保存（已收回的服务器，客户端下次同步时消失；正在进行的会话可在下方强制断开）")
+	path := grantPath(id)
+	if errors.Is(err, store.ErrNotFound) {
+		path = "/admin/grants"
+	}
+	x.back(path, err, "授权已保存。已收回的服务器会在客户端下次同步时移除；正在进行的连接可在在线会话中断开。")
 }
 
 func (h *Handler) userDelete(x *req) {
@@ -844,21 +923,65 @@ func (h *Handler) servers(x *req) {
 		}
 		rows = append(rows, serverRow{S: s, Creds: len(st.CredentialsOfServer(s.ID)), Users: n})
 	}
-	x.page(h, "servers", "服务器", "servers", struct {
+	x.page(h, "servers", "Windows 服务器", "servers", struct {
 		Rows   []serverRow
 		Groups []string
 	}{rows, st.Groups()})
 }
 
+func (h *Handler) serverNew(x *req) {
+	st := h.c.Store.Snapshot()
+	usersByGroup := map[string]map[string]bool{}
+	for _, g := range st.Groups() {
+		usersByGroup[g] = map[string]bool{}
+	}
+	for _, g := range st.Grants {
+		if g.Group == "" || st.UserByID(g.UserID) == nil {
+			continue
+		}
+		if usersByGroup[g.Group] == nil {
+			usersByGroup[g.Group] = map[string]bool{}
+		}
+		usersByGroup[g.Group][g.UserID] = true
+	}
+	counts := map[string]int{}
+	for group, users := range usersByGroup {
+		counts[group] = len(users)
+	}
+	x.page(h, "server-new", "添加 Windows 服务器", "servers", counts)
+}
+
+func serverCreateAddress(f url.Values) (string, error) {
+	host := strings.TrimSpace(f.Get("address"))
+	if !f.Has("port") { // 老版控制台直接提交 address（可含端口）。
+		return host, nil
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if strings.ContainsAny(host, ":[]") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() {
+			return "", errors.New("地址应为 Gate 可达的主机名或 IP，请在 RDP 端口栏填写端口")
+		}
+	}
+	return net.JoinHostPort(host, strings.TrimSpace(f.Get("port"))), nil
+}
+
 func (h *Handler) serverCreate(x *req) {
 	f := x.r.PostForm
-	s, err := h.c.CreateServer(f.Get("name"), f.Get("group"), f.Get("address"), f.Get("description"))
+	address, err := serverCreateAddress(f)
 	if err != nil {
-		x.back("/admin/servers", err, "")
+		x.back("/admin/servers/new", err, "")
+		return
+	}
+	s, err := h.c.CreateServer(f.Get("name"), f.Get("group"), address, f.Get("description"))
+	if err != nil {
+		x.back("/admin/servers/new", err, "")
 		return
 	}
 	h.audit2(x, core.AuditEntry{Action: "admin.server.create", ServerID: s.ID, ServerName: s.Name, Detail: s.Address})
-	x.back("/admin/servers/"+s.ID, nil, "已添加服务器，请设置 Windows 账号")
+	x.back("/admin/servers/"+s.ID+"#credentials", nil, "已添加服务器。请配置 Windows 凭据，让有权限的用户能够连接。")
 }
 
 type credView struct {
