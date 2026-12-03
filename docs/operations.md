@@ -68,7 +68,7 @@ ln -sf /opt/yunway/b/yunway-gate /usr/local/bin/yunway-gate
 | 断开某个会话 | 控制台 → 会话 → 强制断开（10 分钟内该用户不能重连这台服务器） |
 | 修改 Windows 密码 | 服务器页面重新保存账号，或"立即改密"。客户端下次连接自动用新密码 |
 | 服务器重装系统、换了远程桌面证书 | 先按下面"核对服务器证书指纹"确认新指纹，再在服务器页面"重置指纹"（或 `server edit -pubkey 新指纹`） |
-| 账号被锁定 | 登录失败过多会锁定 15 分钟（`security.login_lockout`），等待即可 |
+| 账号被锁定 | 登录失败过多会锁定 15 分钟（`security.login_lockout`）。账号和来源 IP 的计数保存在 `data_dir/login-limits.json`；新版本 Gate 之间共享锁定，重启后继续计时。首次升级时旧进程已有的内存计数无法迁移 |
 
 ## 核对服务器证书指纹
 

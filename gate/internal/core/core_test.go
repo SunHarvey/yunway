@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -432,5 +434,55 @@ func TestLoginLockout(t *testing.T) {
 	}
 	if _, err := c.Login("alice", "wrong", "", "10.0.0.1", false, "client"); !errors.Is(err, core.ErrLocked) {
 		t.Fatalf("应被锁定, err=%v", err)
+	}
+}
+
+func TestLoginLimitsAcrossGateRestart(t *testing.T) {
+	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Security.LoginMaxFailures = 2 })
+	const password = "Local-Test-Password-321"
+	if _, _, err := c.CreateUser("alice", "", password, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.CreateUser("bob", "", password, false); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *core.Core {
+		g, err := core.Open(c.Cfg, c.Log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(g.Close)
+		return g
+	}
+	other := open()
+	var wg sync.WaitGroup
+	for _, g := range []*core.Core{c, other} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := g.Login("alice", "wrong", "", "192.0.2.1", false, "client"); !errors.Is(err, core.ErrInvalidLogin) {
+				t.Errorf("record failed attempt: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	restarted := open()
+	login := func(user, ip string, want error) {
+		t.Helper()
+		if _, err := restarted.Login(user, password, "", ip, false, "client"); !errors.Is(err, want) {
+			t.Fatalf("login %s %s: %v, want %v", user, ip, err, want)
+		}
+	}
+	login("ALICE", "192.0.2.2", core.ErrLocked)
+	login("bob", "192.0.2.1", core.ErrLocked)
+	login("bob", "192.0.2.2", nil)
+	now := time.Now().Add(c.Cfg.Security.LoginLockout.Duration + time.Minute)
+	restarted.Now = func() time.Time { return now }
+	login("alice", "192.0.2.1", nil)
+	if err := os.WriteFile(filepath.Join(c.Cfg.DataDir, "login-limits.json"), []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Login("alice", password, "", "192.0.2.1", false, "client"); err == nil {
+		t.Fatal("login accepted with unreadable limit state")
 	}
 }

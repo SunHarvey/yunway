@@ -1,9 +1,9 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package store
 
 import "os"
 
-// 非 Unix 系统（例如在 Windows 上做开发测试）不加锁。生产环境请在 Linux 上运行。
+// 其他平台仅支持单进程开发测试。
 func lockFile(f *os.File) error   { return nil }
 func unlockFile(f *os.File) error { return nil }

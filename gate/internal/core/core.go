@@ -40,7 +40,7 @@ type Core struct {
 	// ProxyCert 是代理端口外层 TLS 的证书（没有配置时第一次使用自动生成）。
 	ProxyCert *proxy.CertSource
 
-	limiter *loginLimiter
+	limiter *store.LoginLimits
 }
 
 // Open 根据配置打开核心对象。
@@ -92,7 +92,7 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 			cfg.Alert.LoginFailureThreshold, cfg.Alert.TokenRejectThreshold, log),
 		Log:     log,
 		Now:     time.Now,
-		limiter: newLoginLimiter(cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
+		limiter: store.NewLoginLimits(cfg.DataDir, cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
 	}
 	return c, nil
 }
@@ -202,12 +202,25 @@ func (c *Core) Login(username, pw, code, ip string, requireAdmin bool, channel s
 func (c *Core) login(username, pw, code, ip string, requireAdmin bool, action string, complete func(*store.User, int64) (*store.User, error)) (*store.User, error) {
 	now := c.Now()
 	username = strings.TrimSpace(username)
-	if wait := c.limiter.blocked(now, "u:"+strings.ToLower(username), "ip:"+ip); wait > 0 {
+	locked := func(wait time.Duration) error {
 		c.Record(AuditEntry{Action: action, Username: username, IP: ip, Detail: "locked"})
-		return nil, &LockedError{RetryAfter: wait}
+		return &LockedError{RetryAfter: wait}
+	}
+	wait, err := c.limiter.Check(now, username, ip)
+	if err != nil {
+		return nil, err
+	}
+	if wait > 0 {
+		return nil, locked(wait)
 	}
 	fail := func(err error, detail string) (*store.User, error) {
-		c.limiter.fail(now, "u:"+strings.ToLower(username), "ip:"+ip)
+		wait, limitErr := c.limiter.Finish(c.Now, username, ip, nil)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		if wait > 0 {
+			return nil, locked(wait)
+		}
 		c.Alert.Record(alert.LoginFailure, fmt.Sprintf("%s 登录 %s 失败（%s）", ip, username, detail))
 		c.Record(AuditEntry{Action: action, Username: username, IP: ip, Detail: detail})
 		return nil, err
@@ -247,14 +260,27 @@ func (c *Core) login(username, pw, code, ip string, requireAdmin bool, action st
 			return fail(ErrTOTPInvalid, "bad_totp")
 		}
 	}
-	u, err = complete(u, step)
+	accepted := false
+	wait, err = c.limiter.Finish(c.Now, username, ip, func() error {
+		var completeErr error
+		u, completeErr = complete(u, step)
+		accepted = completeErr == nil
+		return completeErr
+	})
+	if wait > 0 {
+		return nil, locked(wait)
+	}
 	if errors.Is(err, ErrTOTPInvalid) {
 		return fail(err, "totp_replay")
 	}
 	if err != nil {
-		return nil, err
+		if !accepted {
+			return nil, err
+		}
+		// The session has already been committed. A failed counter reset only
+		// leaves a stricter limit for later attempts; return the issued session.
+		c.Log.Error("登录成功后清理失败计数出错", "err", err)
 	}
-	c.limiter.success("u:"+strings.ToLower(username), "ip:"+ip)
 	c.Record(AuditEntry{Action: action, OK: true, UserID: u.ID, Username: u.Username, IP: ip})
 	return u, nil
 }
