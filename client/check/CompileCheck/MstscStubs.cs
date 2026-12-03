@@ -76,6 +76,12 @@ namespace AxMSTSCLib
         public IMsTscAxEvents_OnFatalErrorEvent(int errorCode) { this.errorCode = errorCode; }
     }
 
+    public class IMsTscAxEvents_OnNetworkStatusChangedEvent : EventArgs
+    {
+        public uint qualityLevel;
+        public int rtt;
+    }
+
     public class IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent : EventArgs
     {
         public int width;
@@ -117,6 +123,7 @@ namespace AxMSTSCLib
         public event EventHandler OnLoginComplete;
         public event EventHandler OnEnterFullScreenMode;
         public event EventHandler OnLeaveFullScreenMode;
+        public event EventHandler<IMsTscAxEvents_OnNetworkStatusChangedEvent> OnNetworkStatusChanged;
         public event EventHandler<IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent> OnRemoteDesktopSizeChange;
         public event IMsTscAxEvents_OnDisconnectedEventHandler OnDisconnected;
         public event IMsTscAxEvents_OnLogonErrorEventHandler OnLogonError;
@@ -130,6 +137,7 @@ namespace AxMSTSCLib
             if (OnLoginComplete != null) OnLoginComplete(this, EventArgs.Empty);
             OnEnterFullScreenMode?.Invoke(this, EventArgs.Empty);
             OnLeaveFullScreenMode?.Invoke(this, EventArgs.Empty);
+            OnNetworkStatusChanged?.Invoke(this, new IMsTscAxEvents_OnNetworkStatusChangedEvent());
             OnRemoteDesktopSizeChange?.Invoke(this, new IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent());
             if (OnDisconnected != null) OnDisconnected(this, new IMsTscAxEvents_OnDisconnectedEvent(0));
             if (OnLogonError != null) OnLogonError(this, new IMsTscAxEvents_OnLogonErrorEvent(0));

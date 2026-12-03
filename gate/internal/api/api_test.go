@@ -148,6 +148,35 @@ func TestClientFlow(t *testing.T) {
 	}
 }
 
+func TestCredentialUsesCurrentGrantAndBinding(t *testing.T) {
+	e := newEnv(t)
+	status, out := e.login("alice", "Alice-Pass-123", "")
+	if status != http.StatusOK {
+		t.Fatalf("login: %d", status)
+	}
+	bearer := out["access_token"].(string)
+	path := "/api/v1/servers/" + e.srv.ID + "/credential"
+	fetch := func(wantStatus int, wantPassword string) {
+		t.Helper()
+		var result struct{ Password string }
+		if got := e.do("GET", path, bearer, nil, &result); got != wantStatus || result.Password != wantPassword {
+			t.Fatalf("credential response: status %d, password matches expectation %t", got, result.Password == wantPassword)
+		}
+	}
+	fetch(http.StatusOK, "Win-Pass-1")
+	if _, err := e.c.SetCredential(e.srv.ID, e.usr.ID, "alice-win", "Alternate-Test-1"); err != nil {
+		t.Fatal(err)
+	}
+	fetch(http.StatusOK, "Alternate-Test-1")
+	if err := e.c.Store.Update(func(st *store.State) error {
+		st.SetGrants(e.usr.ID, nil)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fetch(http.StatusNotFound, "")
+}
+
 func TestServerListShowsConfiguredHost(t *testing.T) {
 	e := newEnv(t)
 	if _, err := e.c.CreateServer("ungranted", "", "10.24.0.99", ""); err != nil {

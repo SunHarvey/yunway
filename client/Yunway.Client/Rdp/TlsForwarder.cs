@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -9,6 +10,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Yunway.Client.Services;
 
 namespace Yunway.Client.Rdp
 {
@@ -58,10 +60,13 @@ namespace Yunway.Client.Rdp
             string actual = null;
             try
             {
+                var timer = Stopwatch.StartNew();
                 var connect = gate.ConnectAsync(host, port);
                 if (await Task.WhenAny(connect, Task.Delay(timeoutMs)).ConfigureAwait(false) != connect)
                     throw new TlsForwarderException("连接 Gate 代理端口 " + host + ":" + port + " 超时。", true, false, null);
                 await connect.ConfigureAwait(false);
+                long connectMs = timer.ElapsedMilliseconds;
+                timer.Restart();
 
                 tls = new SslStream(gate.GetStream(), false, (sender, cert, chain, errors) =>
                 {
@@ -72,6 +77,7 @@ namespace Yunway.Client.Rdp
                 if (await Task.WhenAny(auth, Task.Delay(timeoutMs)).ConfigureAwait(false) != auth)
                     throw new TlsForwarderException("和 Gate 建立加密连接超时。", true, false, null);
                 await auth.ConfigureAwait(false);
+                Log.Write("Gate 建连 TCP（含地址解析）" + connectMs + " ms，TLS 握手 " + timer.ElapsedMilliseconds + " ms");
 
                 var listener = new TcpListener(IPAddress.Loopback, 0);
                 listener.Start(1);

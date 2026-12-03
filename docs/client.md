@@ -28,7 +28,7 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 
 - 代理证书不按证书链校验，而是必须和领令牌时 HTTPS 接口返回的 `tls_sha256` 一致，不一致就停止连接、不自动重试（提示"可能有人在网络中间拦截"）。
 - 每次连接（包括自动重连）都新建一个转发，只转发一条连接，断开后本机端口随即关闭。
-- Windows 的身份由 Gate 核对：领令牌前 Gate 自己连一次 Windows 比对证书公钥指纹，并要求 Windows 使用网络级身份验证（NLA）。所以控件的 `AuthenticationLevel` 是 0（不弹证书警告）。
+- 默认配置下，Gate 在签发令牌前通过独立连接核对 Windows 证书公钥，并在实际代理连接上检查 NLA 协商。ActiveX 在实际 RDP 连接上的 `AuthenticationLevel` 为 0。预检与实际连接可能收到不同证书，目前只有预检连接做了指纹比对。
 
 最初的设计是在控件的 `OnReceivedTSPublicKey` 事件里比对公钥，但在 TLS/NLA 连接中控件从不触发这个事件（调试器确认过），已经去掉，详见 [开发计划](ROADMAP.md) 的"已解决的问题"。
 

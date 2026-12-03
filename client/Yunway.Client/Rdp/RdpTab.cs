@@ -58,6 +58,7 @@ namespace Yunway.Client.Rdp
         private bool _autoReconnecting;   // 正处在网络中断后的自动重连过程中（直到重新登录成功或放弃）
         private bool _disposed;
         private Size _reportedDesktopSize;
+        private DateTime _nextNetworkLog;
         private bool _verifyingDisplayUpdate;
 
         public event EventHandler StateChanged;
@@ -130,6 +131,7 @@ namespace Yunway.Client.Rdp
             _rdp.OnFatalError += Rdp_OnFatalError;
             _rdp.OnEnterFullScreenMode += Rdp_OnFullScreenChanged;
             _rdp.OnLeaveFullScreenMode += Rdp_OnFullScreenChanged;
+            _rdp.OnNetworkStatusChanged += Rdp_OnNetworkStatusChanged;
             _rdp.OnRemoteDesktopSizeChange += Rdp_OnDesktopSizeChanged;
         }
 
@@ -149,6 +151,7 @@ namespace Yunway.Client.Rdp
             control.OnFatalError -= Rdp_OnFatalError;
             control.OnEnterFullScreenMode -= Rdp_OnFullScreenChanged;
             control.OnLeaveFullScreenMode -= Rdp_OnFullScreenChanged;
+            control.OnNetworkStatusChanged -= Rdp_OnNetworkStatusChanged;
             control.OnRemoteDesktopSizeChange -= Rdp_OnDesktopSizeChanged;
             try { if (control.Created && control.Connected != 0) control.Disconnect(); }
             catch (Exception ex) { Log.Write("断开控件失败: " + ex.Message); }
@@ -263,6 +266,7 @@ namespace Yunway.Client.Rdp
             _rdp.DesktopWidth = size.Width;
             _rdp.DesktopHeight = size.Height;
             _reportedDesktopSize = Size.Empty;
+            _nextNetworkLog = DateTime.MinValue;
             _rdp.ColorDepth = 32;
             _rdp.ConnectingText = "正在连接 " + _server.Name + "…";
             _rdp.DisconnectedText = "已断开";
@@ -286,7 +290,7 @@ namespace Yunway.Client.Rdp
             adv.BandwidthDetection = true;
             adv.NetworkConnectionType = 7;
             // Windows 一般用自签名证书，控件自己的证书检查只会弹出使用者无法判断的警告，所以不弹；
-            // 服务器身份由 Gate 核对（证书公钥指纹 + 必须使用网络级身份验证，CredSSP 会把登录和证书公钥绑定）。
+            // Gate 的指纹预检使用独立连接；实际 RDP 连接只检查 NLA 协商，尚未与预检指纹绑定。
             adv.AuthenticationLevel = 0;
 
             var ocx = _rdp.GetOcx();
@@ -383,6 +387,13 @@ namespace Yunway.Client.Rdp
         private void Rdp_OnFullScreenChanged(object sender, EventArgs e)
         {
             if (IsCurrentControl(sender)) ScheduleDisplayUpdate();
+        }
+
+        private void Rdp_OnNetworkStatusChanged(object sender, IMsTscAxEvents_OnNetworkStatusChangedEvent e)
+        {
+            if (!IsCurrentControl(sender) || e.rtt <= 0 || DateTime.UtcNow < _nextNetworkLog) return;
+            _nextNetworkLog = DateTime.UtcNow.AddSeconds(30);
+            Log.Write("RDP 网络 " + _server.Name + "，往返 " + e.rtt + " ms，质量等级 " + e.qualityLevel);
         }
 
         private void Rdp_OnDesktopSizeChanged(object sender, IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent e)

@@ -78,6 +78,36 @@ func TestStartupLogRetention(t *testing.T) {
 	}
 }
 
+func TestDailyBackupCalendarWindow(t *testing.T) {
+	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Backup.KeepDays = 3 })
+	today := time.Date(2027, 1, 2, 0, 15, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	c.Now = func() time.Time { return today }
+	dir := filepath.Join(c.Cfg.DataDir, "backups")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const expired = "state-2026-11-30.json"
+	const oldestKept = "state-2026-12-31.json"
+	const unrelated = "state-2026-02-30.json"
+	for _, name := range []string{expired, oldestKept, unrelated} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := DailyBackup(c)
+	if err != nil || filepath.Base(path) != "state-2027-01-02.json" {
+		t.Fatalf("local backup date: %s, %v", path, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, expired)); !os.IsNotExist(err) {
+		t.Fatalf("expired backup still present: %v", err)
+	}
+	for _, name := range []string{oldestKept, unrelated} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestDailyBackupRepairsInvalidSnapshot(t *testing.T) {
 	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Backup.KeepDays = 2 })
 	path, err := DailyBackup(c)

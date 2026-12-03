@@ -86,6 +86,7 @@ func readJSON(r *http.Request, v any) error {
 }
 
 type ctxUser struct {
+	state  *store.State
 	user   *store.User
 	ip     string
 	claims token.AccessClaims
@@ -117,12 +118,12 @@ func writeSessionError(w http.ResponseWriter, err error) {
 // auth 校验访问令牌和当前客户端会话。
 func (a *API) auth(h authedHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, claims, err := a.c.AuthenticateClient(bearer(r), false)
+		st, claims, err := a.c.AuthenticateClient(bearer(r), false)
 		if err != nil {
 			writeSessionError(w, err)
 			return
 		}
-		h(w, r, ctxUser{user: u, ip: a.c.ClientIP(r), claims: claims})
+		h(w, r, ctxUser{state: st, user: st.UserByID(claims.UserID), ip: a.c.ClientIP(r), claims: claims})
 	})
 }
 
@@ -242,6 +243,7 @@ type serversResp struct {
 func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	var online []proxy.OwnedSession
 	var known bool
+	st := cu.state
 	if a.c.Proxy != nil {
 		var err error
 		online, err = a.c.Proxy.Sessions()
@@ -249,15 +251,12 @@ func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		if err != nil {
 			a.c.Log.Warn("读取在线连接失败", "err", err)
 		}
-	}
-	// 代理进程间查询可能需要等待，返回名单前使用当前登录状态和授权。
-	st, err := a.c.Store.ReadCurrent()
-	if err == nil {
-		err = store.CheckClientSession(st.UserByID(cu.user.ID), cu.claims.Session, cu.claims.Gen)
-	}
-	if err != nil {
-		writeSessionError(w, err)
-		return
+		// 代理进程间查询可能需要等待，返回名单前重新核对当前会话与授权。
+		st, err = a.c.CurrentClientState(cu.claims, false)
+		if err != nil {
+			writeSessionError(w, err)
+			return
+		}
 	}
 	granted := st.GrantedServers(cu.user.ID)
 	var others map[string][]string
@@ -268,13 +267,14 @@ func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		Servers: []serverItem{},
 		Client:  versionResp{LatestVersion: a.c.Cfg.Client.LatestVersion, DownloadURL: a.c.Cfg.Client.DownloadURL},
 	}
+	credentials := st.CredentialsForServers(cu.user.ID, granted)
 	for _, s := range granted {
 		host, _, err := net.SplitHostPort(s.Address)
 		if err != nil {
 			host = s.Address
 		}
 		it := serverItem{ID: s.ID, Name: s.Name, Host: host, Group: s.Group, Description: s.Description, OtherConnectedUsers: others[s.ID]}
-		if cr := st.CredentialFor(s.ID, cu.user.ID); cr != nil {
+		if cr := credentials[s.ID]; cr != nil {
 			it.HasCredential, it.CredentialVersion, it.CredentialID = true, cr.Version, cr.ID
 		}
 		resp.Servers = append(resp.Servers, it)
@@ -287,6 +287,13 @@ func connectedColleagues(st *store.State, viewer string, granted []*store.Server
 	for _, server := range granted {
 		names[server.ID] = []string{}
 	}
+	if len(online) == 0 || len(granted) == 0 {
+		return names
+	}
+	users := make(map[string]*store.User, len(st.Users))
+	for _, user := range st.Users {
+		users[user.ID] = user
+	}
 	seen := make(map[[2]string]bool)
 	for _, session := range online {
 		key := [2]string{session.ServerID, session.UserID}
@@ -295,7 +302,7 @@ func connectedColleagues(st *store.State, viewer string, granted []*store.Server
 		}
 		seen[key] = true
 		name := session.Username
-		if user := st.UserByID(session.UserID); user != nil {
+		if user := users[session.UserID]; user != nil {
 			name = user.Username
 			if strings.TrimSpace(user.DisplayName) != "" {
 				name = user.DisplayName
@@ -311,7 +318,7 @@ func connectedColleagues(st *store.State, viewer string, granted []*store.Server
 
 // grantedServer 取路径中的服务器，并确认当前用户有权限。
 func (a *API) grantedServer(w http.ResponseWriter, r *http.Request, cu ctxUser) (*store.State, *store.Server, bool) {
-	st := a.c.Store.Snapshot()
+	st := cu.state
 	s := st.ServerByID(r.PathValue("id"))
 	if s == nil || !st.IsGranted(cu.user.ID, s.ID) {
 		// 没权限和不存在返回同样的结果，避免探测服务器 ID。
@@ -342,10 +349,6 @@ func (a *API) credential(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	if err != nil {
 		a.c.Log.Error("解密 Windows 密码失败", "server", s.Name, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal", "读取账号失败，请联系管理员")
-		return
-	}
-	if _, _, err := a.c.AuthenticateClient(bearer(r), false); err != nil {
-		writeSessionError(w, err)
 		return
 	}
 	a.c.Record(core.AuditEntry{Action: "credential.fetch", OK: true, UserID: cu.user.ID, Username: cu.user.Username,

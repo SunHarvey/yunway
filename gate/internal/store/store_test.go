@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -75,6 +76,58 @@ func TestConcurrentUpdates(t *testing.T) {
 	wg.Wait()
 	if n := len(a.Snapshot().Servers); n != 20 {
 		t.Fatalf("服务器数 = %d, 期望 20（并发写入丢失）", n)
+	}
+}
+
+func BenchmarkGrantedListWithCredentials(b *testing.B) {
+	for _, n := range []int{50, 250, 1000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			st := &State{}
+			for i := 0; i < n; i++ {
+				id := fmt.Sprintf("s-%04d", i)
+				st.Servers = append(st.Servers, &Server{ID: id, Name: id})
+				st.Grants = append(st.Grants, &Grant{UserID: "reader", ServerID: id})
+				st.Credentials = append(st.Credentials, &Credential{ServerID: id, Bindings: []string{""}})
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				servers := st.GrantedServers("reader")
+				creds := st.CredentialsForServers("reader", servers)
+				for _, s := range servers {
+					if creds[s.ID] == nil {
+						b.Fatal("missing credential")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestListMatchesIndividualAccessAndCredentials(t *testing.T) {
+	servers := []*Server{{ID: "a", Group: "ops"}, {ID: "b", Group: "ops"}, {ID: "c"}, {ID: "d"}}
+	st := &State{Servers: servers, Grants: []*Grant{
+		{UserID: "u", Group: "ops"}, {UserID: "u", ServerID: "a"}, {UserID: "u", ServerID: "c"}, {UserID: "peer", ServerID: "d"},
+	}, Credentials: []*Credential{
+		{ServerID: "a", Bindings: []string{"u"}}, {ServerID: "a", Bindings: []string{""}},
+		{ServerID: "b", Bindings: []string{""}}, {ServerID: "b", Bindings: []string{"u", "peer"}},
+		{ServerID: "c", Bindings: []string{"peer"}},
+	}}
+	for _, user := range []string{"u", "peer", "unknown"} {
+		listed := make(map[string]int)
+		granted := st.GrantedServers(user)
+		for _, srv := range granted {
+			listed[srv.ID]++
+		}
+		creds := st.CredentialsForServers(user, granted)
+		for _, srv := range servers {
+			if (listed[srv.ID] == 1) != st.IsGranted(user, srv.ID) || listed[srv.ID] > 1 {
+				t.Errorf("wrong grant: %s / %s", user, srv.ID)
+			}
+			if cred, ok := creds[srv.ID]; ok != (listed[srv.ID] == 1) || ok && cred != st.CredentialFor(srv.ID, user) {
+				t.Errorf("wrong credential: %s / %s", user, srv.ID)
+			}
+		}
 	}
 }
 

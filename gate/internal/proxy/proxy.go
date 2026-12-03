@@ -283,9 +283,11 @@ func (s *Server) handle(c net.Conn) {
 		}
 	}
 	d := net.Dialer{Timeout: s.opts.DialTimeout, KeepAlive: 30 * time.Second}
+	dialStart := time.Now()
 	up, err := d.DialContext(ctx, "tcp", target.Address)
+	dialMs := time.Since(dialStart).Milliseconds()
 	if err != nil {
-		s.log.Warn("连接 Windows 失败", "server", target.ServerName, "address", target.Address, "err", err)
+		s.log.Warn("连接 Windows 失败", "server", target.ServerName, "address", target.Address, "windows_dial_ms", dialMs, "err", err)
 		s.reject(c, ip, "dial_failed", err)
 		return
 	}
@@ -299,16 +301,19 @@ func (s *Server) handle(c net.Conn) {
 	sess.transportMu.Unlock()
 	stopUpstream := context.AfterFunc(ctx, func() { up.Close() })
 	defer stopUpstream()
+	negotiationStart := time.Now()
 	if _, err := up.Write(pkt); err != nil {
 		up.Close()
 		s.reject(c, ip, "upstream_write_failed", err)
 		return
 	}
+	var negotiationMs int64
 	var confirm []byte
 	if s.opts.RequireNLA {
 		// 先看 Windows 选了哪种安全协议：没有 NLA 时，密码会在没有和 Windows 公钥绑定的情况下发出，直接断开。
 		up.SetReadDeadline(time.Now().Add(s.opts.FirstPacketTimeout))
 		confirm, err = ReadTPKT(up)
+		negotiationMs = time.Since(negotiationStart).Milliseconds()
 		var neg Negotiation
 		if err == nil {
 			neg, err = ParseConnectionConfirm(confirm)
@@ -354,7 +359,11 @@ func (s *Server) handle(c net.Conn) {
 	s.mu.Unlock()
 	defer s.sessWG.Done()
 
-	s.log.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip, "tls", secure)
+	logger := s.log.With("windows_dial_ms", dialMs)
+	if s.opts.RequireNLA {
+		logger = logger.With("windows_negotiation_ms", negotiationMs)
+	}
+	logger.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip, "tls", secure)
 	if s.opts.OnSessionStart != nil {
 		if err := s.opts.OnSessionStart(sess.info); err != nil {
 			s.log.Info("会话建立期间授权已变化", "session", sess.info.ID, "err", err)

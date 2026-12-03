@@ -490,6 +490,30 @@ func (st *State) CredentialFor(serverID, userID string) *Credential {
 	return def
 }
 
+// CredentialsForServers 批量解析所列服务器的凭据。每台服务器上，专用绑定优先于默认绑定。
+func (st *State) CredentialsForServers(userID string, servers []*Server) map[string]*Credential {
+	if len(servers) == 0 {
+		return nil
+	}
+	result := make(map[string]*Credential, len(servers))
+	for _, s := range servers {
+		result[s.ID] = nil
+	}
+	explicit := make(map[string]bool)
+	for _, c := range st.Credentials {
+		if _, wanted := result[c.ServerID]; !wanted || explicit[c.ServerID] {
+			continue
+		}
+		if slices.Contains(c.Bindings, userID) {
+			explicit[c.ServerID] = true
+			result[c.ServerID] = c
+		} else if slices.Contains(c.Bindings, "") {
+			result[c.ServerID] = c
+		}
+	}
+	return result
+}
+
 // AccountName 将本机账号 user 与 .\user 视为同一账号，保留域名的区别。
 func (srv *Server) AccountName(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
@@ -543,9 +567,21 @@ func (st *State) IsGranted(userID, serverID string) bool {
 
 // GrantedServers 返回用户有权连接的所有服务器（按分组、名称排序）。
 func (st *State) GrantedServers(userID string) []*Server {
+	servers, groups := make(map[string]bool), make(map[string]bool)
+	for _, g := range st.Grants {
+		if g.UserID != userID {
+			continue
+		}
+		if g.ServerID != "" {
+			servers[g.ServerID] = true
+		}
+		if g.Group != "" {
+			groups[g.Group] = true
+		}
+	}
 	var out []*Server
 	for _, s := range st.Servers {
-		if st.IsGranted(userID, s.ID) {
+		if servers[s.ID] || groups[s.Group] {
 			out = append(out, s)
 		}
 	}

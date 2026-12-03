@@ -8,30 +8,31 @@ import (
 	"yunway/gate/internal/token"
 )
 
-// AuthenticateClient validates the bearer and the authoritative session. Only
-// reauth may accept a naturally expired bearer, never a superseded one.
-func (c *Core) AuthenticateClient(bearer string, allowExpired bool) (*store.User, token.AccessClaims, error) {
+// AuthenticateClient returns the authoritative state used to validate the signed bearer.
+// Credential and grant selection can then use the same read as session validation.
+func (c *Core) AuthenticateClient(bearer string, allowExpired bool) (*store.State, token.AccessClaims, error) {
 	claims, err := c.Signer.ParseAccess(bearer, token.KindClient, c.Now())
 	if err != nil && !errors.Is(err, token.ErrExpired) {
 		return nil, claims, store.ErrSessionRevoked
 	}
-	u, statusErr := c.checkClient(claims)
-	if statusErr != nil {
-		return nil, claims, statusErr
-	}
-	if !allowExpired && !c.Now().Before(claims.Expiry) {
-		return nil, claims, store.ErrSessionExpired
-	}
-	return u, claims, nil
+	st, err := c.CurrentClientState(claims, allowExpired)
+	return st, claims, err
 }
 
-func (c *Core) checkClient(claims token.AccessClaims) (*store.User, error) {
+// CurrentClientState rechecks previously authenticated claims, including after a blocking operation.
+// Only reauth may accept a naturally expired bearer, never a superseded one.
+func (c *Core) CurrentClientState(claims token.AccessClaims, allowExpired bool) (*store.State, error) {
 	st, err := c.Store.ReadCurrent()
 	if err != nil {
 		return nil, err
 	}
-	u := st.UserByID(claims.UserID)
-	return u, store.CheckClientSession(u, claims.Session, claims.Gen)
+	if err := store.CheckClientSession(st.UserByID(claims.UserID), claims.Session, claims.Gen); err != nil {
+		return nil, err
+	}
+	if !allowExpired && !c.Now().Before(claims.Expiry) {
+		return nil, store.ErrSessionExpired
+	}
+	return st, nil
 }
 
 // ClientLogin commits the new session only after all factors pass. Reauth
@@ -41,11 +42,11 @@ func (c *Core) ClientLogin(username, pw, code, ip string, prior *token.AccessCla
 	var claims token.AccessClaims
 	action := "client.login"
 	if prior != nil {
-		u, err := c.checkClient(*prior)
+		st, err := c.CurrentClientState(*prior, true)
 		if err != nil {
 			return nil, "", claims, err
 		}
-		if !strings.EqualFold(strings.TrimSpace(username), u.Username) {
+		if !strings.EqualFold(strings.TrimSpace(username), st.UserByID(prior.UserID).Username) {
 			return nil, "", claims, ErrInvalidLogin
 		}
 		action = "client.reauth"

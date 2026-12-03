@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -210,7 +209,9 @@ func DailyBackup(c *core.Core) (string, error) {
 		return "", nil
 	}
 	dir := filepath.Join(c.Cfg.DataDir, "backups")
-	name := "state-" + c.Now().Format("2006-01-02") + ".json"
+	const layout = "state-2006-01-02.json"
+	today := c.Now()
+	name := today.Format(layout)
 	path := filepath.Join(dir, name)
 	written, err := c.Store.EnsureBackup(path)
 	if err != nil {
@@ -223,18 +224,17 @@ func DailyBackup(c *core.Core) (string, error) {
 	if err != nil {
 		return path, err
 	}
-	var names []string
+	cutoff := today.AddDate(0, 0, 1-c.Cfg.Backup.KeepDays).Format(layout)
 	for _, e := range entries {
-		if _, err := time.Parse("state-2006-01-02.json", e.Name()); err == nil && !e.IsDir() {
-			names = append(names, e.Name())
+		if e.IsDir() || e.Name() >= cutoff {
+			continue
 		}
-	}
-	sort.Strings(names)
-	for len(names) > c.Cfg.Backup.KeepDays {
-		if err := os.Remove(filepath.Join(dir, names[0])); err != nil && !os.IsNotExist(err) {
+		if _, err := time.Parse(layout, e.Name()); err != nil {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
 			return path, err
 		}
-		names = names[1:]
 	}
 	return path, nil
 }
