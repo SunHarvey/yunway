@@ -69,6 +69,8 @@ chown -R yunway:yunway /var/lib/yunway && chmod 700 /var/lib/yunway
 | `proxy.allow_plain_rdp` | `false` | 是否接受不加外层 TLS 的普通 RDP（mstsc）。只在用 `token issue` 测试时临时打开 |
 | `security.pubkey_policy` | `"tofu"` | 每次连接前 Gate 自己连一次 Windows 核对远程桌面证书公钥，第一次自动记录，变了就拒绝并告警 |
 | `security.require_nla` | `true` | Windows 必须使用网络级身份验证（NLA），否则拒绝连接 |
+| `audit_retention_days` | `7` | Gate 按本地日期保留当天和此前 6 天的审计日志。升级后，旧配置省略此项也会使用 7 天，服务启动时及此后每小时会删除更早的审计日志文件 |
+| `log_retention_days` | `180` | RDP 会话历史沿用此项配置，按原有期限清理 |
 
 完整配置项和默认值见 `gate/deploy/config.example.json`，说明见 `gate/internal/config/config.go`。时长写成 `"60s"`、`"12h"` 这样的格式。
 

@@ -39,6 +39,8 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 // D 是构造 Duration 的简写。
 func D(v time.Duration) Duration { return Duration{v} }
 
+const defaultAuditRetentionDays = 7
+
 // Config 是完整的配置。
 type Config struct {
 	// DataDir 存放状态文件、审计日志、会话记录、备份。
@@ -57,7 +59,9 @@ type Config struct {
 
 	// ShutdownGrace 停止服务时，等待现有远程桌面会话结束的最长时间。
 	ShutdownGrace Duration `json:"shutdown_grace"`
-	// LogRetentionDays 审计日志和会话记录保留天数。
+	// AuditRetentionDays 审计日志保留的自然日数，包含当天。
+	AuditRetentionDays int `json:"audit_retention_days"`
+	// LogRetentionDays 控制 RDP 会话历史的清理期限。
 	LogRetentionDays int `json:"log_retention_days"`
 	// LogLevel 可选 debug、info、warn、error。
 	LogLevel string `json:"log_level"`
@@ -184,10 +188,11 @@ func Default() *Config {
 			PasswordLength: 20,
 			MaxAttempts:    5,
 		},
-		Backup:           BackupConfig{KeepDays: 30},
-		ShutdownGrace:    D(30 * time.Minute),
-		LogRetentionDays: 180,
-		LogLevel:         "info",
+		Backup:             BackupConfig{KeepDays: 30},
+		ShutdownGrace:      D(30 * time.Minute),
+		AuditRetentionDays: defaultAuditRetentionDays,
+		LogRetentionDays:   180,
+		LogLevel:           "info",
 	}
 }
 
@@ -270,6 +275,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Rotation.MaxAttempts <= 0 {
 		c.Rotation.MaxAttempts = 5
+	}
+	if c.AuditRetentionDays <= 0 {
+		c.AuditRetentionDays = defaultAuditRetentionDays
 	}
 	if c.LogRetentionDays <= 0 {
 		c.LogRetentionDays = 180

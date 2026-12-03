@@ -166,10 +166,15 @@ func Run(cfg *config.Config) error {
 // backgroundJobs 运行定时任务：清理过期日志、每日备份状态文件、自动改密调度。
 func backgroundJobs(ctx context.Context, c *core.Core) {
 	daily := func() {
-		if n, err := c.Audit.Prune(c.Cfg.LogRetentionDays); err == nil && n > 0 {
+		today := c.Now()
+		if n, err := c.Audit.PruneBefore(today.AddDate(0, 0, 1-c.Cfg.AuditRetentionDays)); err != nil {
+			c.Log.Error("清理审计日志失败", "err", err)
+		} else if n > 0 {
 			c.Log.Info("清理过期审计日志", "files", n)
 		}
-		if n, err := c.Sessions.Prune(c.Cfg.LogRetentionDays); err == nil && n > 0 {
+		if n, err := c.Sessions.PruneBefore(today.AddDate(0, 0, -c.Cfg.LogRetentionDays)); err != nil {
+			c.Log.Error("清理会话记录失败", "err", err)
+		} else if n > 0 {
 			c.Log.Info("清理过期会话记录", "files", n)
 		}
 		if c.Cfg.Backup.KeepDays > 0 {

@@ -52,6 +52,7 @@
     "keep_days": 30
   },
   "shutdown_grace": "30m0s",
+  "audit_retention_days": 7,
   "log_retention_days": 180,
   "log_level": "info"
 }

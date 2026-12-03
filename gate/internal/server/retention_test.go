@@ -1,0 +1,79 @@
+package server
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"yunway/gate/internal/config"
+	"yunway/gate/internal/journal"
+	"yunway/gate/internal/testutil"
+)
+
+func TestStartupLogRetention(t *testing.T) {
+	// 服务器本地时间跨年，UTC 仍是前一天。
+	today := time.Date(2027, 1, 4, 0, 15, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	tests := []struct {
+		name   string
+		extra  string
+		oldest int // 仍保留的最早审计日志距今天数
+	}{
+		{"existing config with only log_retention_days", "", 6},
+		{"keep today only", `, "audit_retention_days": 1`, 0},
+		{"nonpositive value uses default", `, "audit_retention_days": 0`, 6},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			data := `{"proxy":{"public_host":"gate.example"},"log_retention_days":180` + tc.extra + `}`
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := testutil.NewCore(t, func(cfg *config.Config) {
+				cfg.AuditRetentionDays = loaded.AuditRetentionDays
+				cfg.LogRetentionDays = loaded.LogRetentionDays
+				cfg.Backup.KeepDays = 0
+			})
+			c.Now = func() time.Time { return today }
+			var wantAudit, wantSessions []string
+			for _, age := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 180, 181} {
+				day := today.AddDate(0, 0, -age).Format(time.DateOnly)
+				for _, j := range []*journal.Journal{c.Audit, c.Sessions} {
+					if err := os.WriteFile(filepath.Join(j.Dir(), day+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if age <= tc.oldest {
+					wantAudit = append(wantAudit, day)
+				}
+				if age <= 180 {
+					wantSessions = append(wantSessions, day)
+				}
+			}
+
+			// 同步执行启动清理，无需等待下一次定时任务。
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			backgroundJobs(ctx, c)
+			for _, check := range []struct {
+				j    *journal.Journal
+				want []string
+			}{{c.Audit, wantAudit}, {c.Sessions, wantSessions}} {
+				got, err := check.j.Days()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, check.want) {
+					t.Errorf("%s: remaining dates %v, want %v", check.j.Dir(), got, check.want)
+				}
+			}
+		})
+	}
+}

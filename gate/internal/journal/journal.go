@@ -4,6 +4,7 @@ package journal
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -151,20 +152,30 @@ func (j *Journal) ReadRecent(maxDays, limit int, fn func(raw []byte) bool) error
 	return nil
 }
 
-// Prune 删除早于 keepDays 天的日志文件。
-func (j *Journal) Prune(keepDays int) (int, error) {
+// PruneBefore 删除文件名日期早于 firstDay 的日志，保留 firstDay 当天。
+func (j *Journal) PruneBefore(firstDay time.Time) (int, error) {
 	days, err := j.Days()
 	if err != nil {
 		return 0, err
 	}
-	cutoff := j.now().AddDate(0, 0, -keepDays).Format("2006-01-02")
+	cutoff := firstDay.Format(time.DateOnly)
 	removed := 0
+	var removeErr error
 	for _, d := range days {
 		if d < cutoff {
-			if err := os.Remove(filepath.Join(j.dir, d+".jsonl")); err == nil {
-				removed++
+			if _, err := time.Parse(time.DateOnly, d); err != nil {
+				continue
 			}
+			err := os.Remove(filepath.Join(j.dir, d+".jsonl"))
+			if os.IsNotExist(err) { // 平滑升级期间另一个 Gate 进程可能已清理该文件。
+				continue
+			}
+			if err != nil {
+				removeErr = errors.Join(removeErr, err)
+				continue
+			}
+			removed++
 		}
 	}
-	return removed, nil
+	return removed, removeErr
 }
