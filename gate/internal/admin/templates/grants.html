@@ -12,6 +12,7 @@
 </form>
 <form method="post" action="/admin/users/{{$u.ID}}/grants" data-grant-form>
   <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="revision" value="{{.Data.Revision}}">
   <div class="grant-grid">
     <section class="card grant-card">
       <h2>{{template "console-icon" "folder"}} 按分组授权</h2>

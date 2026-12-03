@@ -144,7 +144,7 @@ func TestAdminFlow(t *testing.T) {
 
 	// 给 bob 授权分组
 	bob := e.c.Store.Snapshot().UserByName("bob")
-	if st, _, _ := e.post("/admin/users/"+bob.ID+"/grants", url.Values{"csrf": {csrf}, "group": {"生产"}}); st != http.StatusSeeOther {
+	if st, _, _ := e.post("/admin/users/"+bob.ID+"/grants", url.Values{"csrf": {csrf}, "revision": {e.grantRevision(bob.ID)}, "group": {"生产"}}); st != http.StatusSeeOther {
 		t.Fatalf("保存授权失败: %d", st)
 	}
 	if !e.c.Store.Snapshot().IsGranted(bob.ID, srv.ID) {
@@ -300,5 +300,36 @@ func TestUserChangesAuditedWhenPeerUnresponsive(t *testing.T) {
 	st := e.c.Store.Snapshot()
 	if st.UserByID(bob.ID) != nil {
 		t.Fatal("用户应已删除")
+	}
+}
+
+func TestAdminRequiresReadableCurrentState(t *testing.T) {
+	e := newEnv(t)
+	csrf := e.login("boss", "Boss-Pass-123")
+	path := e.c.Store.Path()
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := e.get("/admin/users"); status != http.StatusServiceUnavailable {
+		t.Fatalf("GET status = %d", status)
+	}
+	if status, _, _ := e.post("/admin/users", url.Values{"csrf": {csrf}}); status != http.StatusServiceUnavailable {
+		t.Fatalf("POST status = %d", status)
+	}
+	data, err := os.ReadFile(path + ".saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '!'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := e.get("/admin/users"); status != http.StatusServiceUnavailable {
+		t.Fatalf("corrupt state status = %d", status)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := e.get("/admin/users"); status != http.StatusOK {
+		t.Fatalf("after recovery status = %d", status)
 	}
 }

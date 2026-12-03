@@ -22,6 +22,16 @@ func (e *env) mutation(csrf, path string, form url.Values) string {
 	return location
 }
 
+func (e *env) grantRevision(userID string) string {
+	e.t.Helper()
+	status, body := e.get("/admin/grants?user=" + userID)
+	match := regexp.MustCompile(`name="revision" value="([a-f0-9]{64})"`).FindStringSubmatch(body)
+	if status != http.StatusOK || len(match) != 2 {
+		e.t.Fatal("grant form is missing its revision")
+	}
+	return match[1]
+}
+
 func (e *env) clientJSON(method, path, bearer, body string, wantStatus int, dst any) {
 	e.t.Helper()
 	r, err := http.NewRequest(method, e.ts.URL+path, strings.NewReader(body))
@@ -112,7 +122,7 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 		t.Fatalf("grant mutation without CSRF status = %d", status)
 	}
 	assertList()
-	if loc := e.mutation(csrf, post, url.Values{"group": {"研发", "研发"}, "server": {a, a, "unknown"}}); !strings.HasPrefix(loc, page+"&ok=") {
+	if loc := e.mutation(csrf, post, url.Values{"revision": {e.grantRevision(u.ID)}, "group": {"研发", "研发"}, "server": {a, a, "unknown"}}); !strings.HasPrefix(loc, page+"&ok=") {
 		t.Fatalf("grant save redirects to %s, want %s with feedback", loc, page)
 	}
 	if n := len(e.c.Store.Snapshot().GrantsOfUser(u.ID)); n != 2 {
@@ -132,16 +142,23 @@ func TestEffectiveGrantsReachClientServerList(t *testing.T) {
 	if status, body := e.get("/admin/servers/new"); status != 200 || !strings.Contains(body, `<option value="研发" data-group-users="1">`) {
 		t.Fatal("new server form did not report exactly one user with the group grant")
 	}
-	e.mutation(csrf, post, url.Values{"server": {a}})
+	e.mutation(csrf, post, url.Values{"revision": {e.grantRevision(u.ID)}, "server": {a}})
 	assertCount("1")
 	assertList(a)
-	e.mutation(csrf, post, url.Values{"group": {"研发"}, "server": {a}})
+	e.mutation(csrf, post, url.Values{"revision": {e.grantRevision(u.ID)}, "group": {"研发"}, "server": {a}})
 	fake := testutil.NewFakeWindows(t)
 	c := addServer("C", fake.Addr)
 	assertCount("3")
 	assertList(a, b, c)
 	e.clientJSON("POST", "/api/v1/servers/"+c+"/connect", access.Token, "", 200, nil)
-	e.mutation(csrf, post, url.Values{})
+	oldRevision := e.grantRevision(u.ID)
+	e.mutation(csrf, post, url.Values{"revision": {oldRevision}})
+	for _, rev := range []string{oldRevision, ""} {
+		status, loc, _ := e.post(post, url.Values{"csrf": {csrf}, "revision": {rev}, "group": {"研发"}})
+		if status != http.StatusSeeOther || !strings.Contains(loc, "err=") {
+			t.Fatalf("stale or missing revision accepted: %d %s", status, loc)
+		}
+	}
 	assertCount("0")
 	assertList()
 	if _, body := e.get("/admin/audit"); !strings.Contains(body, "admin.user.grants") {

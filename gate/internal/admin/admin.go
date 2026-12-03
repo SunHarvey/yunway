@@ -8,6 +8,7 @@
 package admin
 
 import (
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -168,7 +169,13 @@ func (h *Handler) authed(fn pageFunc, isPost bool) http.Handler {
 			http.Redirect(w, r, "/admin/login?err="+url.QueryEscape("登录已过期，请重新登录"), http.StatusFound)
 			return
 		}
-		u := h.c.Store.Snapshot().UserByID(claims.UserID)
+		st, err := h.c.Store.ReadCurrent()
+		if err != nil {
+			h.c.Log.Error("无法读取管理员权限", "err", err)
+			http.Error(w, "暂时无法核对管理员权限，请稍后重试", http.StatusServiceUnavailable)
+			return
+		}
+		u := st.UserByID(claims.UserID)
 		if u == nil || u.Disabled || !u.IsAdmin || u.TokenGen != claims.Gen {
 			h.clearCookie(w, r)
 			http.Redirect(w, r, "/admin/login", http.StatusFound)
@@ -577,15 +584,26 @@ type serverGrantOption struct {
 }
 
 type grantsData struct {
-	Users   []*store.User
-	User    *store.User
-	Groups  []groupGrantOption
-	Servers []serverGrantOption
-	Visible int
+	Revision string
+	Users    []*store.User
+	User     *store.User
+	Groups   []groupGrantOption
+	Servers  []serverGrantOption
+	Visible  int
 }
 
 func grantPath(id string) string {
 	return "/admin/grants?user=" + url.QueryEscape(id)
+}
+
+// 按授权内容生成版本，CLI 和其他 Gate 进程写入的变动也能被检测到。
+func grantRevision(st *store.State, userID string) string {
+	var entries []string
+	for _, g := range st.GrantsOfUser(userID) {
+		entries = append(entries, fmt.Sprintf("%q %q", g.Group, g.ServerID))
+	}
+	sort.Strings(entries)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(entries, "\n"))))
 }
 
 func (h *Handler) grants(x *req) {
@@ -601,6 +619,7 @@ func (h *Handler) grants(x *req) {
 		d.User = d.Users[0]
 	}
 	if d.User != nil {
+		d.Revision = grantRevision(st, d.User.ID)
 		d.Visible = len(st.GrantedServers(d.User.ID))
 		selectedGroups := map[string]bool{}
 		selectedServers := map[string]bool{}
@@ -828,6 +847,9 @@ func (h *Handler) userGrants(x *req) {
 		}
 		name = u.Username
 		var grants []*store.Grant
+		if f.Get("revision") != grantRevision(st, id) {
+			return errors.New("授权已变更或页面已过期，请核对最新授权后重新保存")
+		}
 		groups := map[string]bool{}
 		for _, g := range st.Groups() {
 			groups[g] = true
