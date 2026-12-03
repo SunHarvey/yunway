@@ -25,8 +25,9 @@ $form = New-Object Windows.Forms.Form
 try {
     $form.Width = 1000
     $tabs = [Activator]::CreateInstance($type, $true)
-    $tabs.Dock = 'Fill'
-    $form.Controls.Add($tabs)
+    $headerType = $assembly.GetType('Yunway.Client.Forms.WindowHeader', $true)
+    $header = [Activator]::CreateInstance($headerType, @($form, $tabs))
+    $form.Controls.Add($header)
     $homePage = New-Object Windows.Forms.TabPage '服务器'
     $front = New-Object Windows.Forms.TabPage '前台'
     $back = New-Object Windows.Forms.TabPage ('超长服务器名称' * 15)
@@ -61,5 +62,31 @@ try {
     $state.Remove = $true
     Click $tabs $point
     Assert (($tabs.TabCount -eq 2) -and ($tabs.SelectedTab -eq $front)) '关闭后台标签改变了前台会话。'
-    Write-Host '会话标签：关闭命中、取消、后台保留选中及 96/120/144 DPI 关闭区几何检查通过。'
+    $minimize = $header.Controls | Where-Object AccessibleName -eq '最小化'
+    $maximize = $header.Controls | Where-Object AccessibleName -eq '最大化'
+    $quit = $header.Controls | Where-Object AccessibleName -eq '关闭云栈'
+    foreach ($button in $minimize,$maximize,$quit) {
+        Assert ($null -ne $button -and $button.Top -eq $tabs.Top -and $button.Left -ge $tabs.Right) '窗口按钮与标签必须同行且互不覆盖。'
+    }
+    for ($i=0; $i -lt 18; $i++) { $tabs.TabPages.Add("测试服务器 $i") | Out-Null }
+    $form.Width = 700
+    $tabs.SelectedIndex = $tabs.TabCount - 1
+    [Windows.Forms.Application]::DoEvents()
+    Assert ($minimize.Left - $tabs.Right -ge (60 * $header.DeviceDpi / 96)) '很多标签时应保留可拖动的空白区。'
+    $drag = $header.PointToScreen((New-Object Drawing.Point(($tabs.Right+10),($header.Height/2))))
+    $coords = [IntPtr](($drag.X -band 0xffff) -bor ($drag.Y -shl 16))
+    $hit = [TabClick]::SendMessage($header.Handle, 0x84, [IntPtr]::Zero, $coords)
+    Assert ($hit.ToInt32() -eq 2) '空白区应命中窗口标题。'
+    [void][TabClick]::SendMessage($header.Handle, 0xA3, $hit, $coords)
+    [Windows.Forms.Application]::DoEvents()
+    Assert ($form.WindowState -eq 'Maximized' -and $maximize.AccessibleName -eq '还原窗口') '双击拖动区应最大化窗口。'
+    $maximize.PerformClick()
+    [Windows.Forms.Application]::DoEvents()
+    Assert ($form.WindowState -eq 'Normal') '窗口还原失败。'
+    $minimize.PerformClick()
+    Assert ($form.WindowState -eq 'Minimized') '窗口最小化失败。'
+    $form.WindowState = 'Normal'
+    $quit.PerformClick()
+    Assert ($form.IsDisposed) '窗口关闭按钮应关闭整个窗口。'
+    Write-Host '会话标签、单行窗口按钮、多标签拖动区与窗口状态检查通过。'
 } finally { $form.Dispose() }

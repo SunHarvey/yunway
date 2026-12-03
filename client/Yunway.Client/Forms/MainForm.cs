@@ -49,6 +49,18 @@ namespace Yunway.Client.Forms
         private DateTime _minimizedAt = DateTime.MaxValue;
         private string _updateUrl;
 
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                // 只移除标题外观，保留系统的可调边框、最大化/最小化样式和窗口菜单。
+                const int caption = 0x00C00000;
+                parameters.Style &= ~caption;
+                return parameters;
+            }
+        }
+
         public MainForm(ApiClient api, AppSettings settings)
         {
             _api = api;
@@ -87,9 +99,9 @@ namespace Yunway.Client.Forms
             _workspace.Disconnect += DisconnectServer;
             _workspace.ShowSession += ShowServerSession;
             _workspace.RefreshRequested += async () => await RefreshServersAsync(true);
-            _home = new TabPage("服务器");
-            _home.Controls.Add(_workspace);
-            _tabs = new SessionTabs { Dock = DockStyle.Fill };
+            _home = new TabPage("我的服务器");
+            _content.Controls.Add(_workspace);
+            _tabs = new SessionTabs { AccessibleName = "会话标签" };
             _tabs.CloseRequested += CloseTab;
             _tabs.TabPages.Add(_home);
             _tabs.SelectedIndexChanged += OnTabChanged;
@@ -100,8 +112,10 @@ namespace Yunway.Client.Forms
             _tabMenu.Items.Add("全屏", null, (s, e) => { var t = TabFromMenu(); if (t != null) t.ToggleFullScreen(); });
             _tabMenu.Items.Add(new ToolStripSeparator());
             _tabMenu.Items.Add("关闭", null, (s, e) => CloseTab(_tabMenu.Tag as TabPage));
-            _content.Controls.Add(_tabs);
-            _shell.Controls.Add(_content);
+            var workspaceColumn = new Panel { Dock = DockStyle.Fill };
+            workspaceColumn.Controls.Add(_content);
+            workspaceColumn.Controls.Add(new WindowHeader(this, _tabs));
+            _shell.Controls.Add(workspaceColumn);
             _shell.Controls.Add(_rail);
 
             // 状态栏
@@ -260,6 +274,12 @@ namespace Yunway.Client.Forms
             if (_locked || _reloginShowing) return base.ProcessCmdKey(ref msg, keyData);
             switch (keyData)
             {
+                case Keys.Control | Keys.Tab:
+                case Keys.Control | Keys.Shift | Keys.Tab:
+                    if (_secondary != null || _tabs.TabCount < 2) break;
+                    int step = (keyData & Keys.Shift) != 0 ? -1 : 1;
+                    _tabs.SelectedIndex = (_tabs.SelectedIndex + step + _tabs.TabCount) % _tabs.TabCount;
+                    return true;
                 case Keys.F5: _ = RefreshServersAsync(true); return true;
                 case Keys.Control | Keys.L: Navigate(Destination.Lock); return true;
                 case Keys.F11: var tab = CurrentTab(); if (tab != null) tab.ToggleFullScreen(); return true;
@@ -277,7 +297,7 @@ namespace Yunway.Client.Forms
 
         private static RdpTab TabOf(TabPage page)
         {
-            return page != null && page.Controls.Count > 0 ? page.Controls[0] as RdpTab : null;
+            return page?.Tag as RdpTab;
         }
 
         private RdpTab TabFromMenu()
@@ -318,7 +338,10 @@ namespace Yunway.Client.Forms
                 tab = new RdpTab(srv, _api, _sync, _settings);
                 tab.StateChanged += (s, e) => UpdateTabTitle(page, tab);
                 tab.UnexpectedDisconnect += () => QueueSessionCheck();
-                page.Controls.Add(tab);
+                // 标签只负责选择。ActiveX 始终属于同一个正文容器，切换标签不重建窗口。
+                tab.Visible = false;
+                page.Tag = tab;
+                _content.Controls.Add(tab);
                 _tabs.TabPages.Add(page);
             }
             _tabs.SelectedTab = page;
@@ -350,7 +373,9 @@ namespace Yunway.Client.Forms
 
         private void OnTabChanged(object sender, EventArgs e)
         {
-            if (_removingTab) return;
+            if (_removingTab || _closing) return;
+            var selected = _secondary == null ? _tabs.SelectedTab : null;
+            _workspace.Visible = selected == _home;
             if (_secondary == null)
             {
                 UpdateGroupVisibility();
@@ -360,7 +385,9 @@ namespace Yunway.Client.Forms
             foreach (TabPage p in _tabs.TabPages)
             {
                 var t = TabOf(p);
-                if (t != null && t != cur && t.LastActive == DateTime.MaxValue) t.LastActive = DateTime.Now;
+                if (t == null) continue;
+                t.Visible = p == selected;
+                if (t != cur && t.LastActive == DateTime.MaxValue) t.LastActive = DateTime.Now;
             }
             if (cur == null) return;
             cur.LastActive = DateTime.MaxValue; // 前台标签不算闲置
@@ -410,8 +437,7 @@ namespace Yunway.Client.Forms
             _removingTab = true;
             try
             {
-                _tabs.TabPages.Remove(page);
-                page.Dispose(); // RdpTab.Dispose 只 Disconnect，不注销 Windows 会话。
+                RemoveSessionPage(page);
                 if (t != null) _workspace.SetSessionState(t.Server.Id, null);
                 if (next != null && _tabs.SelectedTab != next) _tabs.SelectedTab = next;
             }
@@ -586,13 +612,19 @@ namespace Yunway.Client.Forms
 
         // ---------------- 其他 ----------------
 
+        private void RemoveSessionPage(TabPage page)
+        {
+            _tabs.TabPages.Remove(page);
+            TabOf(page)?.Dispose();
+            page.Dispose();
+        }
+
         private void CloseAllTabs()
         {
             foreach (var p in _tabs.TabPages.Cast<TabPage>().ToList())
             {
                 if (p == _home) continue;
-                _tabs.TabPages.Remove(p);
-                p.Dispose();
+                RemoveSessionPage(p);
             }
         }
 
