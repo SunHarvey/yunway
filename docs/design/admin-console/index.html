@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+  <title>云栈管理控制台 · 交互设计稿</title>
+  <style>
+    html { background: #f5f8fc }
+    body { max-width: 1180px; margin: 0 auto; padding: clamp(4px, 2vw, 24px) }
+    .cursor-interaction:not(:disabled) { cursor: pointer }
+  </style>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <symbol id="yc-icon-layout-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="10" rx="1.4"/><rect x="14" y="3" width="7" height="6" rx="1.4"/><rect x="3" y="17" width="7" height="4" rx="1.4"/><rect x="14" y="13" width="7" height="8" rx="1.4"/></symbol>
+  <symbol id="yc-icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M2.5 19v-1a6.5 6.5 0 0 1 13 0v1M16 5.5a3 3 0 0 1 .2 5.5m1.5 2.6q4 1 4 5.2"/></symbol>
+  <symbol id="yc-icon-server" viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="7" rx="1.6"/><rect x="3" y="13.5" width="18" height="7" rx="1.6"/><path d="M7 7h1m-1 10h1m8-10h1m-1 10h1"/></symbol>
+  <symbol id="yc-icon-key-round" viewBox="0 0 24 24"><path d="M13 4a5.5 5.5 0 1 1-1.5 8L6 17.5V20H3v-3.5l7.7-7.7A5.5 5.5 0 0 1 13 4Z"/><circle cx="17" cy="7" r=".7"/></symbol>
+  <symbol id="yc-icon-monitor" viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="13" rx="2"/><path d="M12 16.5v4M8 20.5h8"/></symbol>
+  <symbol id="yc-icon-scroll-text" viewBox="0 0 24 24"><path d="M5 3.5h13a1.5 1.5 0 0 1 1.5 1.5v16L16 19l-3 2-3.5-2-3 2V5A1.5 1.5 0 0 0 5 3.5ZM10 8h6m-6 4h5"/></symbol>
+  <symbol id="yc-icon-folder" viewBox="0 0 24 24"><path d="M3 6V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/></symbol>
+  <symbol id="yc-icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+<section id="yunway-gate-console" aria-label="云栈管理后台设计预览" lang="zh-CN">
+  <style>
+    #yunway-gate-console{--nav:#edf5fd;--paper:#fff;--ground:#f7f9fc;--ink:#162d48;--sub:#546a81;--faint:#dce6ef;--blue:#155bb5;--tint:#e2efff;--good:#167354;--warn:#986009;color-scheme:light;color:var(--ink);background:var(--ground);font:14px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;border:1px solid var(--faint);border-radius:14px;overflow:hidden;container-type:inline-size;text-align:left}
+    #yunway-gate-console *{box-sizing:border-box}
+    #yunway-gate-console [hidden]{display:none!important}
+    #yunway-gate-console h1,#yunway-gate-console h2,#yunway-gate-console p{margin:0}
+    #yunway-gate-console button,#yunway-gate-console input,#yunway-gate-console select{font:inherit}
+    #yunway-gate-console button,#yunway-gate-console input,#yunway-gate-console select{color:var(--ink)}
+    #yunway-gate-console button{background:transparent;border:0}
+    #yunway-gate-console :is(button,input,select):focus-visible{outline:3px solid #4487d3;outline-offset:2px}
+    #yunway-gate-console button:disabled{opacity:.47}
+    #yunway-gate-console .yc-shell{display:grid;grid-template-columns:188px minmax(0,1fr);min-height:560px}
+    #yunway-gate-console .yc-link .yc-navtext{white-space:nowrap}
+    #yunway-gate-console .yc-side{background:linear-gradient(167deg,#f0f7ff,#e7f2fe 65%,#d7eafd);border-right:1px solid #d7e5f2;display:flex;flex-direction:column;padding:22px 13px 12px;position:relative;isolation:isolate}
+    #yunway-gate-console .yc-side:before{content:"";position:absolute;z-index:-1;inset:auto 0 0;height:112px;background:radial-gradient(ellipse at 103% 89%,#f7fbff 0 40%,transparent 41%),radial-gradient(ellipse at 65% 108%,#f7fbff 0 40%,transparent 41%),radial-gradient(ellipse at 98% 83%,#eaf6ff 0 53%,transparent 54%);pointer-events:none}
+    #yunway-gate-console .yc-brand{display:flex;align-items:center;gap:9px;margin:0 7px 25px;font-size:23px;font-weight:700;letter-spacing:.04em;color:#124981}
+    #yunway-gate-console .yc-brand img{width:36px;height:36px;object-fit:contain}
+    #yunway-gate-console .yc-section{font-size:11px;color:#60768b;margin:14px 12px 6px;letter-spacing:.07em}
+    #yunway-gate-console .yc-link{width:100%;padding:9px 12px;min-height:40px;border-radius:8px;text-align:left;display:flex;align-items:center;gap:10px;color:#39556e;font-weight:500}
+    #yunway-gate-console .yc-link svg,#yunway-gate-console .yc-symbol{width:17px;height:17px;flex:none}
+    #yunway-gate-console .yc-link:hover{background:#e0edf9}
+    #yunway-gate-console .yc-link[aria-current="page"]{color:#104f9d;background:#d2e7ff;box-shadow:inset 3px 0 #267ad4}
+    #yunway-gate-console .yc-owner{margin-top:auto;padding:23px 8px 0;display:flex;align-items:center;gap:9px;font-size:13px}
+    #yunway-gate-console .yc-ident{display:grid;place-items:center;width:32px;height:32px;border:1px solid #d9e7f6;border-radius:10px;background:#f2f7fc;color:#316093;font-weight:600;flex:none}
+    #yunway-gate-console .yc-top{padding:13px clamp(14px,3vw,30px);display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--faint);background:var(--paper);color:var(--sub);font-size:12px}
+    #yunway-gate-console .yc-top b{color:var(--ink);font-weight:500}
+    #yunway-gate-console .yc-preview{font-size:11px;color:#4e6988;white-space:nowrap}
+    #yunway-gate-console .yc-main{padding:25px clamp(14px,3vw,30px) 30px;min-width:0}
+    #yunway-gate-console .yc-intro,#yunway-gate-console .yc-line,#yunway-gate-console .yc-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    #yunway-gate-console .yc-intro{margin-bottom:20px}
+    #yunway-gate-console h1{font-size:24px;font-weight:650;letter-spacing:-.04em}
+    #yunway-gate-console h2{font-size:15px;font-weight:650}
+    #yunway-gate-console .yc-note,#yunway-gate-console small{color:var(--sub);font-size:12px}
+    #yunway-gate-console .yc-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#fff;color:#345573;border:1px solid #cbd9e7;border-radius:7px;min-height:35px;padding:6px 12px;font-size:13px;font-weight:550}
+    #yunway-gate-console .yc-btn.yc-primary{background:var(--blue);border-color:var(--blue);color:#fff}
+    #yunway-gate-console .yc-btn:hover:enabled{filter:brightness(.96)}
+    #yunway-gate-console .yc-btn svg{width:15px;height:15px}
+    #yunway-gate-console .yc-text{color:var(--blue);font-size:13px;padding:6px 0;font-weight:550}
+    #yunway-gate-console .yc-box{background:var(--paper);border:1px solid var(--faint);border-radius:12px;overflow:hidden}
+    #yunway-gate-console .yc-box+.yc-box{margin-top:14px}
+    #yunway-gate-console .yc-boxhead{padding:14px 16px;border-bottom:1px solid #e7edf4;display:flex;align-items:center;justify-content:space-between;gap:8px}
+    #yunway-gate-console .yc-table{width:100%;border-spacing:0;text-align:left;font-size:13px}
+    #yunway-gate-console .yc-table th{color:var(--sub);font-size:12px;background:#f4f7fb;font-weight:500}
+    #yunway-gate-console .yc-table :is(th,td){padding:11px 10px;border-bottom:1px solid #e7edf4;vertical-align:middle;overflow-wrap:anywhere}
+    #yunway-gate-console .yc-table :is(th,td):first-child{padding-left:16px}
+    #yunway-gate-console .yc-table :is(th,td):last-child{padding-right:16px}
+    #yunway-gate-console .yc-table tr:last-child td{border-bottom:0}
+    #yunway-gate-console .yc-entity{display:flex;align-items:center;gap:9px}
+    #yunway-gate-console .yc-entity strong{display:block;font-weight:600}
+    #yunway-gate-console .yc-entity small{display:block;font-size:11px;letter-spacing:.025em}
+    #yunway-gate-console .yc-tag{display:inline-block;font-size:12px;padding:2px 7px;border-radius:5px;background:#edf3fa;color:#365878}
+    #yunway-gate-console .yc-ok{color:var(--good)} #yunway-gate-console .yc-warn{color:var(--warn)}
+    #yunway-gate-console .yc-form{display:grid;gap:13px;padding:16px}
+    #yunway-gate-console .yc-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    #yunway-gate-console label.yc-field{display:grid;gap:5px;font-size:13px;font-weight:550;min-width:0}
+    #yunway-gate-console :is(input:not([type=checkbox]),select){width:100%;min-width:0;background:#fff;border:1px solid #c9d8e7;border-radius:6px;padding:7px 9px;font-weight:400;min-height:36px}
+    #yunway-gate-console input[type=checkbox]{accent-color:var(--blue);width:16px;height:16px}
+    #yunway-gate-console .yc-actions{border-top:1px solid #e8eef5;padding-top:12px;justify-content:flex-end}
+    #yunway-gate-console .yc-actions .yc-note{margin-right:auto}
+    #yunway-gate-console .yc-sectionhead{display:flex;align-items:center;gap:10px}
+    #yunway-gate-console .yc-sectionhead>i,#yunway-gate-console .yc-sectionhead>svg{width:17px;height:17px;color:var(--blue)}
+    #yunway-gate-console .yc-check{display:flex;align-items:center;gap:9px;border-top:1px solid #edf1f6;padding:9px 2px;font-size:13px}
+    #yunway-gate-console .yc-check:first-child{border-top:0}
+    #yunway-gate-console .yc-check small{margin-left:auto;text-align:right}
+    #yunway-gate-console .yc-grantgrid{display:grid;grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr);gap:15px}
+    #yunway-gate-console .yc-grantgrid .yc-box{margin:0;align-self:start}
+    #yunway-gate-console .yc-pad{padding:6px 14px 12px}
+    #yunway-gate-console .yc-foot{padding:13px 15px;margin-top:14px;background:#ebf4ff;border:1px solid #d6e8fb;border-radius:9px}
+    #yunway-gate-console .yc-status{color:var(--good);font-size:13px}
+    #yunway-gate-console .yc-status:not(:empty){margin-top:12px;border-left:3px solid #7abcab;padding:5px 10px;background:#edf8f4}
+    #yunway-gate-console .yc-error{color:#a02c30;font-size:13px}
+    #yunway-gate-console .yc-secret{font-family:ui-monospace,monospace;user-select:all}
+    #yunway-gate-console .yc-history{display:grid;grid-template-columns:1fr auto;gap:12px;padding:13px 16px;border-bottom:1px solid #e7edf4}
+    #yunway-gate-console .yc-history:last-child{border:0}
+    @container(max-width:750px){#yunway-gate-console .yc-shell{grid-template-columns:172px minmax(0,1fr)}#yunway-gate-console .yc-side{padding-inline:8px}#yunway-gate-console .yc-grantgrid{grid-template-columns:1fr}#yunway-gate-console .yc-table :is(th,td){padding-inline:7px}}
+    @container(max-width:600px){#yunway-gate-console .yc-shell{grid-template-columns:51px minmax(0,1fr)}#yunway-gate-console .yc-side{padding:16px 4px 10px}#yunway-gate-console .yc-brand{margin:0 auto 22px}#yunway-gate-console .yc-brand img{width:29px;height:29px}#yunway-gate-console :is(.yc-navtext,.yc-section,.yc-optional){display:none}#yunway-gate-console .yc-link{padding:10px 0;justify-content:center;min-height:44px}#yunway-gate-console .yc-owner{justify-content:center;padding-inline:0}#yunway-gate-console .yc-fields{grid-template-columns:1fr}#yunway-gate-console .yc-main{padding:17px 10px}#yunway-gate-console .yc-top{padding:10px}#yunway-gate-console .yc-entity{gap:4px}#yunway-gate-console .yc-entity .yc-ident{display:none}#yunway-gate-console .yc-table{font-size:12px}#yunway-gate-console .yc-table :is(th,td):first-child{padding-left:8px}#yunway-gate-console .yc-table :is(th,td):last-child{padding-right:8px}#yunway-gate-console h1{font-size:21px}#yunway-gate-console .yc-check{flex-wrap:wrap}#yunway-gate-console .yc-history{grid-template-columns:1fr}}
+  </style>
+  <div class="yc-shell">
+    <aside class="yc-side">
+      <div class="yc-brand"><img src="data:image/png;base64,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" alt="云栈"><span class="yc-navtext">云栈</span></div>
+      <nav aria-label="后台菜单"></nav>
+      <div class="yc-owner"><span class="yc-ident" aria-hidden="true">管</span><span class="yc-navtext">管理员</span></div>
+    </aside>
+    <div style="min-width:0">
+      <div class="yc-top"><span>管理控制台　/　<b data-page></b></span><span class="yc-preview">示例环境</span></div>
+      <main class="yc-main"><div data-content></div><p class="yc-status" role="status" aria-live="polite"></p></main>
+    </div>
+  </div>
+</section>
+<script>
+(() => {
+  const root = document.getElementById('yunway-gate-console');
+  const content = root.querySelector('[data-content]');
+  const status = root.querySelector('[role=status]');
+  const pages = {overview:'概览',users:'用户管理',servers:'Windows 服务器',grants:'访问授权',sessions:'在线会话',audit:'审计日志'};
+  const glyphs = {overview:'layout-dashboard',users:'users',servers:'server',grants:'key-round',sessions:'monitor',audit:'scroll-text'};
+  const users = [
+    {id:'u1',name:'林晓',login:'lin.xiao',admin:false},
+    {id:'u2',name:'陈宁',login:'chen.ning',admin:false},
+    {id:'u3',name:'周妍',login:'zhou.yan',admin:false},
+    {id:'u4',name:'管理员',login:'admin',admin:true}
+  ];
+  const servers = [
+    {id:'s1',name:'开发工作站 01',group:'研发',host:'dev-01.example:3389',cred:true},
+    {id:'s2',name:'集成测试 01',group:'测试',host:'qa-01.example:3389',cred:true},
+    {id:'s3',name:'生产应用 01',group:'生产',host:'app-01.example:3389',cred:true},
+    {id:'s4',name:'开发工作站 02',group:'研发',host:'dev-02.example:3389',cred:false}
+  ];
+  const grants = {u1:{groups:['研发'],ids:['s2']},u2:{groups:['测试'],ids:[]},u3:{groups:[],ids:[]},u4:{groups:[],ids:[]}};
+  const history = [{event:'已将「测试」分组授权给陈宁',time:'09:42'},{event:'已添加服务器「开发工作站 02」',time:'09:28'}];
+  const sessions = [{user:'陈宁',server:'集成测试 01',since:'09:48'}];
+  let page='users', mode='', selected='u1', serverId='', draft=null, temporary='';
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const icon=n=>'<svg class="yc-symbol" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#yc-icon-'+n+'"/></svg>';
+  const button=(action,title,primary=false,symbol='')=>'<button type="button" class="yc-btn cursor-interaction'+(primary?' yc-primary':'')+'" data-act="'+action+'">'+(symbol?icon(symbol):'')+title+'</button>';
+  const jump=(action,id,title)=>'<button class="yc-text cursor-interaction" type="button" data-act="'+action+'" data-id="'+esc(id)+'">'+title+'</button>';
+  const entity=(mark,name,sub)=>'<div class="yc-entity"><span aria-hidden="true" class="yc-ident">'+mark+'</span><span><strong>'+esc(name)+'</strong><small>'+esc(sub)+'</small></span></div>';
+  const col=(label,optional=false)=>'<th scope="col"'+(optional?' class="yc-optional"':'')+'>'+label+'</th>';
+  const intro=(title,note='',act='')=>'<div class="yc-intro"><div><h1>'+title+'</h1>'+(note?'<p class="yc-note">'+note+'</p>':'')+'</div>'+act+'</div>';
+  const box=(title,body)=>'<section class="yc-box"><div class="yc-boxhead"><h2>'+title+'</h2></div>'+body+'</section>';
+  const table=(heads,rows)=>'<div class="yc-box"><table class="yc-table"><thead><tr>'+heads+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+  const footer=label=>'<div class="yc-actions">'+button('cancel','取消')+'<button class="yc-btn yc-primary cursor-interaction" type="submit">'+label+'</button></div>';
+  const field=(txt,name,attrs='')=>'<label class="yc-field">'+txt+'<input name="'+name+'" '+attrs+'></label>';
+  const record=evt=>history.unshift({event:evt,time:new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})});
+  const groups=()=>[...new Set(servers.map(s=>s.group).filter(Boolean))];
+  const active=(g,s)=>g.ids.includes(s.id)||g.groups.includes(s.group);
+  const count=g=>servers.filter(s=>active(g,s)).length;
+  const server=()=>servers.find(s=>s.id===serverId);
+  const person=()=>users.find(u=>u.id===selected);
+  const copyGrant=id=>({groups:[...grants[id].groups],ids:[...grants[id].ids]});
+  const nav=items=>items.map(p=>'<button class="yc-link cursor-interaction" data-nav="'+p+'" aria-label="'+pages[p]+'" '+(p===page?'aria-current="page"':'')+'>'+icon(glyphs[p])+'<span class="yc-navtext">'+pages[p]+'</span></button>').join('');
+  function navigate(p,sub='',message=''){
+    page=p;mode=sub;temporary='';draft=p==='grants'?copyGrant(selected):null;render(message);
+  }
+  function usersPage(){
+    if(mode==='new')return intro('创建用户')+box('云栈账号','<form class="yc-form" data-form="user" autocomplete="off"><div class="yc-fields">'+field('用户名','login','required maxlength="64" placeholder="例如 li.ming"')+field('显示名','name','maxlength="64" placeholder="例如 李明"')+'</div><label class="yc-field">角色<select name="role"><option value="user">普通用户</option><option value="admin">管理员 · 可登录后台</option></select></label><p class="yc-note">初始密码由系统生成，创建后显示一次。服务器访问权限在授权页单独设置。</p><p class="yc-error" role="alert"></p>'+footer('创建用户')+'</form>');
+    if(mode==='created')return intro('用户已创建')+box(esc(person().name),'<div class="yc-form"><p>用户名　<b>'+esc(person().login)+'</b></p><div><p class="yc-note">一次性演示密码</p><span class="yc-secret">'+esc(temporary)+'</span></div><div class="yc-actions">'+button('back-users','返回列表')+button('current-grants','为该用户授权',true,'key-round')+'</div></div>');
+    return intro('用户管理',users.length+' 位用户 · '+users.filter(u=>count(grants[u.id])>0).length+' 位已获得服务器访问权限',button('new-user','创建用户',true,'plus'))+table(col('用户')+col('角色',true)+col('可见服务器')+col('操作'),users.map(u=>'<tr><td>'+entity(esc(u.name.slice(0,1)),u.name,u.login)+'</td><td class="yc-optional">'+(u.admin?'管理员':'普通用户')+'</td><td>'+count(grants[u.id])+' 台</td><td>'+jump('edit-grants',u.id,'管理授权')+'</td></tr>').join(''));
+  }
+  function serversPage(){
+    if(mode==='new')return intro('添加 Windows 服务器')+box('服务器信息','<form class="yc-form" data-form="server" autocomplete="off"><div class="yc-fields">'+field('服务器名称','name','required maxlength="100" placeholder="例如 测试工作站 02"')+field('分组（可选）','group','maxlength="64" list="yg-groups" placeholder="选择或输入分组"')+'</div><datalist id="yg-groups">'+groups().map(g=>'<option value="'+esc(g)+'"></option>').join('')+'</datalist><div class="yc-fields">'+field('Gate 可达的主机名或 IP','host','required placeholder="win-02.example"')+field('RDP 端口','port','type="number" value="3389" min="1" max="65535" required')+'</div><p class="yc-note" data-group-notice>加入分组后，已获该分组授权的用户会自动获得访问权限。</p><p class="yc-error" role="alert"></p>'+footer('添加服务器')+'</form>');
+    if(mode==='credential'){
+      const s=server();
+      return intro('配置 Windows 凭据',esc(s.name)+' · '+esc(s.host))+box('默认 Windows 账号','<form class="yc-form" data-form="credential" autocomplete="off">'+field('Windows 用户名','winlogin','required placeholder="演示账号"')+field('Windows 密码','winpass','required type="password" autocomplete="new-password" placeholder="仅输入演示密码"')+'<p class="yc-note">此账号供已获授权的用户连接这台服务器。</p>'+footer('保存凭据')+'</form>');
+    }
+    return intro('Windows 服务器',servers.length+' 台服务器 · '+groups().length+' 个分组',button('new-server','添加服务器',true,'plus'))+table(col('服务器')+col('分组',true)+col('Windows 凭据')+col('可访问用户',true),servers.map(s=>'<tr><td>'+entity(icon('monitor'),s.name,s.host)+'</td><td class="yc-optional"><span class="yc-tag">'+esc(s.group||'未分组')+'</span></td><td>'+(s.cred?'<span class="yc-ok">已配置</span>':jump('config',s.id,'配置凭据'))+'</td><td class="yc-optional">'+users.filter(u=>active(grants[u.id],s)).length+' 人</td></tr>').join(''));
+  }
+  function grantPage(){
+    const g=draft;
+    const opts=users.map(u=>'<option value="'+u.id+'" '+(selected===u.id?'selected':'')+'>'+esc(u.name+' · '+u.login)+'</option>').join('');
+    const checks=(list,type)=>list.map(obj=>{
+      const id=type==='groups'?obj:obj.id;
+      const title=type==='groups'?obj:obj.name;
+      const selectedHere=g[type].includes(id);
+      const inherited=type==='ids'&&g.groups.includes(obj.group);
+      const sub=type==='groups'?servers.filter(s=>s.group===obj).length+' 台':inherited?'已由分组覆盖':obj.group||'未分组';
+      return '<label class="yc-check"><input type="checkbox" data-grant="'+type+'" value="'+esc(id)+'" '+(selectedHere?'checked':'')+'>'+esc(title)+'<small>'+esc(sub)+'</small></label>';
+    }).join('');
+    return intro('访问授权','选择一个云栈用户，设置其客户端可见的 Windows 服务器。')
+      +'<div class="yc-box" style="margin-bottom:14px"><div class="yc-form"><label class="yc-field">授权用户<select data-person>'+opts+'</select></label></div></div>'
+      +'<div class="yc-grantgrid">'+box('<span class="yc-sectionhead">'+icon('folder')+'按分组授权</span>','<div class="yc-pad"><p class="yc-note" style="margin:7px 0">包含现在和今后加入分组的服务器。</p>'+checks(groups(),'groups')+'</div>')+box('<span class="yc-sectionhead">'+icon('monitor')+'按服务器授权</span>','<div class="yc-pad"><p class="yc-note" style="margin:7px 0">可单独添加服务器，和分组授权合并计算。</p>'+checks(servers,'ids')+'</div>')+'</div>'
+      +'<div class="yc-foot yc-line"><strong>'+esc(person().name)+'将可见 '+count(g)+' 台服务器</strong><div class="yc-line">'+button('undo','还原选择')+button('save','保存授权',true)+'</div></div>';
+  }
+  function otherPage(){
+    if(page==='overview')return intro('概览')+box('访问管理',['users','servers','grants'].map((p,i)=>'<div class="yc-history"><span>'+pages[p]+'　<strong>'+[users.length+' 位用户',servers.length+' 台服务器',users.filter(u=>count(grants[u.id])).length+' 位用户已授权'][i]+'</strong></span>'+button('to-'+p,'查看')+'</div>').join(''));
+    if(page==='sessions')return intro('在线会话',sessions.length+' 条 RDP 会话')+table(col('用户')+col('服务器')+col('连接时间'),sessions.map(s=>'<tr><td>'+s.user+'</td><td>'+s.server+'</td><td>'+s.since+'</td></tr>').join(''));
+    return intro('审计日志')+box('最近操作',history.map(h=>'<div class="yc-history"><span>'+esc(h.event)+'</span><small>'+esc(h.time)+'</small></div>').join(''));
+  }
+  function render(message=''){
+    root.querySelector('nav').innerHTML=nav(['overview'])+'<p class="yc-section">访问管理</p>'+nav(['users','servers','grants'])+'<p class="yc-section">运行记录</p>'+nav(['sessions','audit']);
+    root.querySelector('[data-page]').textContent=pages[page];
+    content.innerHTML=page==='users'?usersPage():page==='servers'?serversPage():page==='grants'?grantPage():otherPage();
+    status.textContent=message;
+  }
+  root.addEventListener('click',e=>{
+    const el=e.target.closest('button');
+    if(!el)return;
+    if(el.dataset.nav){navigate(el.dataset.nav);return}
+    const a=el.dataset.act;
+    if(a==='new-user')navigate('users','new');
+    if(a==='new-server')navigate('servers','new');
+    if(a==='back-users'||a==='cancel')navigate(page);
+    if(a==='config'){serverId=el.dataset.id;navigate('servers','credential')}
+    if(a==='edit-grants'||a==='current-grants'){if(el.dataset.id)selected=el.dataset.id;navigate('grants')}
+    if(a==='undo'){draft=copyGrant(selected);render('已还原到上次保存的授权。')}
+    if(a==='save'){grants[selected]={groups:[...draft.groups],ids:[...draft.ids]};record('已更新「'+person().name+'」的访问授权');render('授权已保存。'+person().name+'的客户端可见 '+count(draft)+' 台服务器。')}
+    if(a?.startsWith('to-'))navigate(a.slice(3));
+  });
+  root.addEventListener('change',e=>{
+    const el=e.target;
+    if(el.hasAttribute('data-person')){selected=el.value;draft=copyGrant(selected);render();root.querySelector('[data-person]').focus()}
+    if(el.hasAttribute('data-grant')){
+      const k=el.dataset.grant,v=el.value;
+      draft[k]=el.checked?[...draft[k],v]:draft[k].filter(x=>x!==v);
+      render();Array.from(content.querySelectorAll('[data-grant]')).find(x=>x.dataset.grant===k&&x.value===v)?.focus();
+    }
+  });
+  root.addEventListener('input',e=>{
+    if(e.target.name!=='group')return;
+    const g=e.target.value.trim();
+    const n=users.filter(u=>grants[u.id].groups.includes(g)).length;
+    root.querySelector('[data-group-notice]').textContent=g?'已获「'+g+'」分组授权的 '+n+' 位用户将自动获得这台服务器的访问权限。':'加入分组后，已获该分组授权的用户会自动获得访问权限。';
+  });
+  root.addEventListener('submit',e=>{
+    e.preventDefault();
+    const f=e.target, data=new FormData(f), val=k=>String(data.get(k)||'').trim();
+    const fail=m=>{f.querySelector('[role=alert]').textContent=m};
+    if(f.dataset.form==='user'){
+      const login=val('login');
+      if(!/^[a-zA-Z0-9._-]{2,64}$/.test(login))return fail('用户名需为 2 至 64 位，可用字母、数字、点、下划线和减号。');
+      if(users.some(u=>u.login.toLowerCase()===login.toLowerCase()))return fail('该用户名已存在。');
+      selected='u'+(users.length+1);const name=val('name')||login;
+      users.push({id:selected,login,name,admin:val('role')==='admin'});grants[selected]={groups:[],ids:[]};
+      record('已创建用户「'+name+'」');mode='created';temporary='Demo-'+Array.from(crypto.getRandomValues(new Uint8Array(6)),v=>v.toString(16).padStart(2,'0')).join('');render();
+    }else if(f.dataset.form==='server'){
+      const name=val('name'),host=val('host');
+      if(!name||!host||/\s|[/@?#]/.test(host))return fail('请输入服务器名称和有效的主机名或 IP。');
+      const addr=(host.includes(':')&&!host.startsWith('[')?'['+host+']':host)+':'+val('port');
+      serverId='s'+(servers.length+1);servers.push({id:serverId,name,host:addr,group:val('group'),cred:false});
+      record('已添加服务器「'+name+'」');navigate('servers','','已添加「'+name+'」。配置 Windows 凭据后，获授权的用户即可连接。');
+    }else if(f.dataset.form==='credential'){
+      server().cred=true;f.reset();record('已为「'+server().name+'」配置 Windows 凭据');navigate('servers','','演示凭据已配置。');
+    }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

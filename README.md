@@ -34,6 +34,7 @@
 | [环境准备](docs/setup.md) | 阿里云、Windows 的准备工作，令牌格式验证 |
 | [部署服务端](docs/deploy.md) | 安装、配置、启动云栈·关 |
 | [客户端](docs/client.md) | 编译、使用、常见问题 |
+| [管理后台设计稿](docs/design/admin-console/README.md) | 左侧导航、用户管理、Windows 服务器和访问授权的交互与验收 |
 | [自动改密](docs/rotation.md) | 安装 Windows 改密代理 |
 | [运维手册](docs/operations.md) | 备份恢复、平滑升级、告警、安全检查清单、故障排查 |
 | [联调测试清单](docs/testing.md) | 在 Windows 上逐项验证 |
