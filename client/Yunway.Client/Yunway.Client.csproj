@@ -88,6 +88,9 @@
     </Compile>
     <Compile Include="Forms\Ui.cs" />
     <Compile Include="Forms\SkyPanel.cs" />
+    <Compile Include="Forms\SessionTabs.cs" />
+    <Compile Include="Forms\ServerPicker.cs" />
+    <Compile Include="Forms\PasswordField.cs" />
     <Compile Include="Forms\ServerWorkspace.cs" />
     <Compile Include="Forms\NavigationRail.cs" />
     <Compile Include="Forms\LoginForm.cs">

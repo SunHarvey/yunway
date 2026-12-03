@@ -18,6 +18,15 @@ namespace Yunway.Client.Forms
         public static readonly Icon WindowIcon = new Icon(typeof(Ui), "Yunway.ico");
         private static readonly Bitmap BrandImage = new Bitmap(typeof(Ui), "Yunway.png");
 
+        public static PictureBox BrandLogo(int size)
+        {
+            return new PictureBox
+            {
+                Image = BrandImage, Size = new Size(size, size), SizeMode = PictureBoxSizeMode.Zoom,
+                Margin = Padding.Empty, TabStop = false, BackColor = Color.Transparent
+            };
+        }
+
         public static TableLayoutPanel BrandHeading(Color textColor, int logoSize)
         {
             var heading = new TableLayoutPanel
@@ -27,11 +36,10 @@ namespace Yunway.Client.Forms
             };
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            heading.Controls.Add(new PictureBox
-            {
-                Image = BrandImage, Size = new Size(logoSize, logoSize), SizeMode = PictureBoxSizeMode.Zoom,
-                Margin = new Padding(0, 0, 7, 0), Anchor = AnchorStyles.Left, TabStop = false
-            }, 0, 0);
+            var logo = BrandLogo(logoSize);
+            logo.Anchor = AnchorStyles.Left;
+            logo.Margin = new Padding(0, 0, 7, 0);
+            heading.Controls.Add(logo, 0, 0);
             heading.Controls.Add(new Label
             {
                 Text = "云栈", Font = TitleFont, ForeColor = textColor, AutoSize = true,
@@ -64,9 +72,10 @@ namespace Yunway.Client.Forms
             MessageBox.Show(owner, text, "云栈", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
-        public static bool Confirm(IWin32Window owner, string text)
+        public static bool Confirm(IWin32Window owner, string text, bool defaultNo = false)
         {
-            return MessageBox.Show(owner, text, "云栈", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            return MessageBox.Show(owner, text, "云栈", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                defaultNo ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) == DialogResult.Yes;
         }
     }
 }

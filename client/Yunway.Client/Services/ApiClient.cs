@@ -21,7 +21,9 @@ namespace Yunway.Client.Services
         }
 
         /// <summary>登录已失效（需要重新登录）。</summary>
-        public bool IsUnauthorized { get { return StatusCode == 401 && Code == "unauthorized"; } }
+        public bool IsSessionReplaced => StatusCode == 401 && Code == "session_replaced";
+        public bool RequiresFreshLogin => IsSessionReplaced || StatusCode == 401 && (Code == "session_revoked" || Code == "unauthorized");
+        public bool IsUnauthorized => RequiresFreshLogin || StatusCode == 401 && Code == "session_expired";
     }
 
     /// <summary>云栈·关接口的客户端。访问令牌只保存在内存里。</summary>
@@ -34,7 +36,7 @@ namespace Yunway.Client.Services
         public UserInfo User { get; private set; }
 
         /// <summary>任何接口返回"登录已失效"时触发。</summary>
-        public event EventHandler Unauthorized;
+        public event Action<ApiException, string> Unauthorized;
 
         static ApiClient()
         {
@@ -71,10 +73,19 @@ namespace Yunway.Client.Services
 
         public bool IsHttps { get { return BaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase); } }
 
-        public async Task<LoginResponse> LoginAsync(string username, string password, string totpCode)
+        public Task<LoginResponse> LoginAsync(string username, string password, string totpCode)
+            => AuthenticateAsync(username, password, totpCode, false);
+
+        public Task<LoginResponse> ReauthenticateAsync(string username, string password, string totpCode)
+            => AuthenticateAsync(username, password, totpCode, true);
+
+        public Task CheckSessionAsync()
+            => SendAsync<object>(HttpMethod.Get, "api/v1/session", null, true);
+
+        private async Task<LoginResponse> AuthenticateAsync(string username, string password, string totpCode, bool existing)
         {
-            var resp = await SendAsync<LoginResponse>(HttpMethod.Post, "api/v1/login",
-                new LoginRequest { Username = username, Password = password, TotpCode = totpCode ?? "" }, false)
+            var resp = await SendAsync<LoginResponse>(HttpMethod.Post, existing ? "api/v1/session/reauth" : "api/v1/login",
+                new LoginRequest { Username = username, Password = password, TotpCode = totpCode ?? "" }, existing)
                 .ConfigureAwait(false);
             AccessToken = resp.AccessToken;
             User = resp.User;
@@ -114,10 +125,11 @@ namespace Yunway.Client.Services
         {
             using (var req = new HttpRequestMessage(method, path))
             {
+                string bearer = auth ? AccessToken : null;
                 if (auth)
                 {
-                    if (string.IsNullOrEmpty(AccessToken)) throw new ApiException(401, "unauthorized", "请先登录");
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AccessToken);
+                    if (string.IsNullOrEmpty(bearer)) throw new ApiException(401, "unauthorized", "请先登录");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
                 }
                 if (body != null)
                 {
@@ -152,11 +164,8 @@ namespace Yunway.Client.Services
                     var ex2 = new ApiException(status,
                         err != null && !string.IsNullOrEmpty(err.Error) ? err.Error : "http_" + status,
                         err != null && !string.IsNullOrEmpty(err.Message) ? err.Message : "服务器返回错误 " + status);
-                    if (ex2.IsUnauthorized && auth)
-                    {
-                        var h = Unauthorized;
-                        if (h != null) h(this, EventArgs.Empty);
-                    }
+                    // 忽略用旧令牌发出、在本机重新验证成功后才返回的过期响应。
+                    if (ex2.IsUnauthorized && auth && bearer == AccessToken) Unauthorized?.Invoke(ex2, bearer);
                     throw ex2;
                 }
             }

@@ -2,6 +2,8 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Net.NetworkInformation;
+using Microsoft.Win32;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Yunway.Client.Models;
@@ -27,22 +29,26 @@ namespace Yunway.Client.Forms
         private readonly TabPage _home;
         private Control _secondary;
         private readonly string _recentOwner;
-        private readonly TabControl _tabs;
+        private readonly SessionTabs _tabs;
         private readonly ContextMenuStrip _tabMenu;
         private readonly ToolStripStatusLabel _userLabel;
         private readonly ToolStripStatusLabel _syncLabel;
         private readonly ToolStripStatusLabel _updateLabel;
         private readonly Timer _syncTimer;
         private readonly Timer _idleTimer;
+        private readonly Timer _sessionTimer;
+        private LoginForm _authForm;
+        private ServerPicker _picker;
+        private bool _checkingSession, _repeatSessionCheck, _sessionReplaced, _closing;
+        internal string LoginNotice { get; private set; }
+        internal const string ReplacedNotice = "此账号已在其他客户端登录，当前连接已断开";
 
+        private bool _removingTab;
         private bool _locked;
         private bool _reloginShowing;
         private bool _forceClose;
         private DateTime _minimizedAt = DateTime.MaxValue;
         private string _updateUrl;
-
-        /// <summary>用户选择了"退出登录"（回到登录窗口）。</summary>
-        public bool LogoutRequested { get; private set; }
 
         public MainForm(ApiClient api, AppSettings settings)
         {
@@ -55,6 +61,8 @@ namespace Yunway.Client.Forms
             Text = "云栈";
             Icon = Ui.WindowIcon;
             Font = Ui.Font;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             Size = new Size(1360, 860);
             MinimumSize = new Size(900, 600);
             StartPosition = FormStartPosition.CenterScreen;
@@ -66,13 +74,22 @@ namespace Yunway.Client.Forms
             _shell = new Panel { Dock = DockStyle.Fill };
             _content = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
             _rail = new NavigationRail(Destination.Home, api.User.DisplayName ?? api.User.Username, true);
+            _rail.IsCollapsed = settings.SidebarCollapsed;
+            _rail.CollapseChanged += collapsed =>
+            {
+                _settings.SidebarCollapsed = collapsed;
+                _settings.Save();
+                UpdateGroupVisibility();
+                CurrentTab()?.FocusSession();
+            };
             _rail.Navigate += Navigate;
             _workspace = new ServerWorkspace(_rail.Groups);
             _workspace.Connect += async server => await OpenServerAsync(server);
             _workspace.RefreshRequested += async () => await RefreshServersAsync(true);
             _home = new TabPage("服务器");
             _home.Controls.Add(_workspace);
-            _tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(14, 5), ShowToolTips = true };
+            _tabs = new SessionTabs { Dock = DockStyle.Fill };
+            _tabs.CloseRequested += CloseTab;
             _tabs.TabPages.Add(_home);
             _tabs.SelectedIndexChanged += OnTabChanged;
             _tabs.MouseUp += OnTabsMouseUp;
@@ -103,6 +120,8 @@ namespace Yunway.Client.Forms
             _syncTimer.Tick += async (s, e) => await RefreshServersAsync(false);
             _idleTimer = new Timer { Interval = 15000 };
             _idleTimer.Tick += OnIdleTick;
+            _sessionTimer = new Timer { Interval = 30000 };
+            _sessionTimer.Tick += (s, e) => { var _ = CheckSessionAsync(false); };
         }
 
         protected override async void OnShown(EventArgs e)
@@ -110,6 +129,11 @@ namespace Yunway.Client.Forms
             base.OnShown(e);
             _syncTimer.Start();
             _idleTimer.Start();
+            _sessionTimer.Start();
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+            _ = CheckSessionAsync(false);
             await RefreshServersAsync(true);
             if (!IsDisposed && _tabs.SelectedTab == _home) _workspace.FocusSearch();
         }
@@ -147,33 +171,95 @@ namespace Yunway.Client.Forms
 
         private async void Navigate(Destination page)
         {
-            if (_locked || _reloginShowing) return;
+            if (_closing || _sessionReplaced || _locked || _reloginShowing) return;
             switch (page)
             {
                 case Destination.Home: ShowWorkspace(); break;
-                case Destination.Login: await LogoutAsync(); break;
                 case Destination.Connect:
-                    if (CurrentTab() != null) { CurrentTab().FocusSession(); break; }
-                    ShowWorkspace();
-                    _workspace.ConnectSelection();
+                    await PickServerAsync();
                     break;
                 case Destination.Settings: ShowSecondary(new SettingsView(_settings, ReturnToTabs), page); break;
                 case Destination.Lock: await LockAsync(); break;
-                case Destination.Relogin: await ReloginAsync(); break;
-                case Destination.About:
-                    var about = new SkyPanel { Dock = DockStyle.Fill, Padding = new Padding(32) };
-                    var info = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown,
-                        BackColor = Color.Transparent, WrapContents = false };
-                    info.Controls.Add(Ui.BrandHeading(Color.White, 52));
-                    info.Controls.Add(new Label { Text = "Windows 远程桌面客户端  ·  " + AppInfo.Version, AutoSize = true, BackColor = Color.Transparent });
-                    info.Controls.Add(new Label { Text = "当前网关  " + _api.BaseUrl, AutoSize = true, BackColor = Color.Transparent });
-                    var logs = Ui.Button("打开日志目录");
-                    logs.Click += (s,e) => OpenFolder(System.IO.Path.Combine(AppInfo.DataDir, "logs"));
-                    info.Controls.Add(logs);
-                    about.Controls.Add(info);
-                    ShowSecondary(about, page);
-                    break;
+                case Destination.About: ShowSecondary(CreateAboutView(), page); break;
             }
+        }
+
+        private async Task PickServerAsync()
+        {
+            if (_picker != null || _closing || _sessionReplaced) return;
+            using (var picker = new ServerPicker(_workspace.Servers, GetPickerState))
+            {
+                _picker = picker;
+                try
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK || _closing || _sessionReplaced || _locked || _reloginShowing) return;
+                    var server = picker.SelectedServer;
+                    if (server == null) return;
+                    if (_secondary != null) ReturnToTabs();
+                    await OpenServerAsync(server);
+                }
+                finally
+                {
+                    _picker = null;
+                    if (!_closing && !_locked && !_reloginShowing) CurrentTab()?.FocusSession();
+                }
+            }
+        }
+
+        private PickerSessionState GetPickerState(string id)
+        {
+            var tab = _tabs.TabPages.Cast<TabPage>().Select(TabOf).FirstOrDefault(t => t != null && t.Server.Id == id);
+            if (tab == null) return PickerSessionState.New;
+            if (tab.State == RdpState.Connected) return PickerSessionState.Connected;
+            if (tab.State == RdpState.Connecting) return PickerSessionState.Connecting;
+            return PickerSessionState.Disconnected;
+        }
+
+        private void UpdateGroupVisibility()
+        {
+            _rail.Groups.Visible = !_rail.IsCollapsed && _secondary == null && _tabs.SelectedTab == _home;
+        }
+
+        private Control CreateAboutView()
+        {
+            var sky = new SkyPanel(SkyScene.About) { Dock = DockStyle.Fill, ForeColor = Ui.Ink, AutoScroll = true };
+            var center = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, BackColor = Color.Transparent, ColumnCount = 1, RowCount = 3,
+                Padding = new Padding(18)
+            };
+            center.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            center.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            center.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            var info = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.None,
+                BackColor = Color.Transparent, ColumnCount = 1
+            };
+            var logo = Ui.BrandLogo(88);
+            logo.Anchor = AnchorStyles.None;
+            info.Controls.Add(logo, 0, 0);
+            AddAboutLine(info, "云栈", Ui.Ink, Ui.TitleFont, 1);
+            AddAboutLine(info, "Windows 远程桌面客户端", Ui.Ink, Ui.Font, 2);
+            AddAboutLine(info, "版本 " + AppInfo.Version, Ui.Muted, Ui.Font, 3);
+            AddAboutLine(info, "当前网关  " + _api.BaseUrl, Ui.Ink, Ui.Font, 4);
+            var logs = Ui.Button("打开日志目录");
+            logs.Anchor = AnchorStyles.None;
+            logs.Margin = new Padding(0, 14, 0, 0);
+            logs.Click += (s, e) => OpenFolder(System.IO.Path.Combine(AppInfo.DataDir, "logs"));
+            info.Controls.Add(logs, 0, 5);
+            center.Controls.Add(info, 0, 1);
+            sky.Controls.Add(center);
+            return sky;
+        }
+
+        private static void AddAboutLine(TableLayoutPanel grid, string text, Color color, Font font, int row)
+        {
+            grid.Controls.Add(new Label
+            {
+                Text = text, ForeColor = color, Font = font, AutoSize = true, Anchor = AnchorStyles.None,
+                Margin = new Padding(0, 4, 0, 4), BackColor = Color.Transparent
+            }, 0, row);
         }
 
         private void ShowSecondary(Control view, Destination page)
@@ -234,6 +320,7 @@ namespace Yunway.Client.Forms
 
         private async Task OpenServerAsync(ServerItem srv)
         {
+            if (_closing || _sessionReplaced || _locked || _reloginShowing) return;
             foreach (TabPage p in _tabs.TabPages)
             {
                 var t = TabOf(p);
@@ -252,6 +339,7 @@ namespace Yunway.Client.Forms
             var page = new TabPage(srv.Name) { ToolTipText = srv.Description ?? "" };
             var tab = new RdpTab(srv, _api, _sync, _settings);
             tab.StateChanged += (s, e) => UpdateTabTitle(page, tab);
+            tab.UnexpectedDisconnect += () => QueueSessionCheck();
             page.Controls.Add(tab);
             _tabs.TabPages.Add(page);
             _tabs.SelectedTab = page;
@@ -281,9 +369,10 @@ namespace Yunway.Client.Forms
 
         private void OnTabChanged(object sender, EventArgs e)
         {
+            if (_removingTab) return;
             if (_secondary == null)
             {
-                _rail.Groups.Visible = _tabs.SelectedTab == _home;
+                UpdateGroupVisibility();
                 _rail.SelectPage(_tabs.SelectedTab == _home ? Destination.Home : Destination.Connect);
             }
             var cur = CurrentTab();
@@ -326,13 +415,30 @@ namespace Yunway.Client.Forms
 
         private void CloseTab(TabPage page)
         {
-            if (page == null || page == _home) return;
+            if (page == null || page == _home || !_tabs.TabPages.Contains(page)) return;
             var t = TabOf(page);
             if (t != null && t.State == RdpState.Connected &&
-                !Ui.Confirm(this, "关闭 " + t.Server.Name + " 的连接吗？\nWindows 上的程序会保留（断开而不是注销）。"))
+                !Ui.Confirm(this, "断开并关闭「" + t.Server.Name + "」吗？\nWindows 会话和正在运行的程序将保留。", true))
                 return;
-            _tabs.TabPages.Remove(page);
-            page.Dispose();
+
+            // 移除后台页时保留同一个前台页，不让原生控件的过渡选中触发重连或改变 RDP 焦点。
+            var before = _tabs.SelectedTab;
+            int index = _tabs.TabPages.IndexOf(page);
+            var next = before != page ? before : _tabs.TabCount == 2 ? _home :
+                _tabs.TabPages[index == _tabs.TabCount - 1 ? index - 1 : index + 1];
+            _removingTab = true;
+            try
+            {
+                _tabs.TabPages.Remove(page);
+                page.Dispose(); // RdpTab.Dispose 只 Disconnect，不注销 Windows 会话。
+                if (next != null && _tabs.SelectedTab != next) _tabs.SelectedTab = next;
+            }
+            finally { _removingTab = false; }
+            if (_tabs.SelectedTab != before)
+            {
+                OnTabChanged(this, EventArgs.Empty);
+                if (_tabs.SelectedTab == _home) _workspace.FocusSearch();
+            }
         }
 
         // ---------------- 闲置：锁定和后台断开 ----------------
@@ -347,6 +453,7 @@ namespace Yunway.Client.Forms
             else if (_minimizedAt != DateTime.MaxValue)
             {
                 _minimizedAt = DateTime.MaxValue;
+                QueueSessionCheck();
                 var cur = CurrentTab();
                 if (cur != null && cur.IdleDisconnected) { var _ = cur.ConnectAsync(); }
             }
@@ -354,7 +461,7 @@ namespace Yunway.Client.Forms
 
         private void OnIdleTick(object sender, EventArgs e)
         {
-            if (_locked || _reloginShowing) return;
+            if (_closing || _sessionReplaced || _locked || _reloginShowing) return;
             if (_settings.IdleLockMinutes > 0 && IdleMonitor.IdleTime >= TimeSpan.FromMinutes(_settings.IdleLockMinutes))
             {
                 var _ = LockAsync();
@@ -377,85 +484,127 @@ namespace Yunway.Client.Forms
             }
         }
 
-        private async Task LockAsync()
-        {
-            if (_locked || _reloginShowing) return;
-            _locked = true;
-            Log.Write("闲置锁定");
-            HideWorkspaceForAuthentication();
-            await Task.Yield();
-            using (var f = new LoginForm(_settings, LoginMode.Unlock, _api))
-            {
-                var r = f.ShowDialog(this);
-                if (r != DialogResult.OK)
-                {
-                    _locked = false;
-                    _forceClose = true;
-                    Close();
-                    return;
-                }
-            }
-            _locked = false;
-            _shell.Visible = true;
-            var cur = CurrentTab();
-            if (cur != null) cur.FocusSession();
-        }
+        private Task LockAsync() { return AuthenticateWorkspaceAsync(LoginMode.Unlock); }
 
-        private void HideWorkspaceForAuthentication()
+        private Task ReloginAsync() { return AuthenticateWorkspaceAsync(LoginMode.Relogin); }
+
+        private async Task AuthenticateWorkspaceAsync(LoginMode mode)
         {
+            if (_closing || _sessionReplaced || _locked || _reloginShowing || Disposing || IsDisposed) return;
+            _locked = mode == LoginMode.Unlock;
+            _reloginShowing = mode == LoginMode.Relogin;
             _shell.Visible = false;
-            foreach (TabPage p in _tabs.TabPages)
-            {
-                var t = TabOf(p);
-                // 全屏状态下先退出全屏，锁定窗口才能显示在最前面
-                if (t != null) try { t.ExitFullScreen(); } catch (Exception) { }
-            }
-        }
-
-        private async Task ReloginAsync()
-        {
-            if (_reloginShowing || _locked) return;
-            _reloginShowing = true;
-            HideWorkspaceForAuthentication();
+            _picker?.Close();
             try
             {
-                await Task.Yield();
-                using (var f = new LoginForm(_settings, LoginMode.Relogin, _api))
+                foreach (TabPage page in _tabs.TabPages)
                 {
-                    if (f.ShowDialog(this) != DialogResult.OK)
+                    var tab = TabOf(page);
+                    // 任一 ActiveX 可能有独立全屏窗口；先把它收回到隐藏的工作区。
+                    if (tab != null) tab.ExitFullScreen();
+                }
+                using (var form = new LoginForm(_settings, mode, _api))
+                {
+                    _authForm = form;
+                    form.StartPosition = FormStartPosition.Manual;
+                    var bounds = WindowState == FormWindowState.Minimized ? RestoreBounds : Bounds;
+                    form.Bounds = Rectangle.Intersect(bounds, Screen.FromRectangle(bounds).WorkingArea);
+                    if (form.ShowDialog(this) != DialogResult.OK)
                     {
-                        _forceClose = true;
-                        Close();
+                        if (!_sessionReplaced) await ExitFromAuthenticationAsync();
                         return;
                     }
                 }
+                if (_sessionReplaced || _closing) return;
+                _locked = _reloginShowing = false;
                 _shell.Visible = true;
-                await RefreshServersAsync(false);
+                CurrentTab()?.FocusSession();
+                if (mode == LoginMode.Relogin) await RefreshServersAsync(false);
             }
-            finally
+            catch (Exception ex)
             {
-                _reloginShowing = false;
+                // 全屏无法收起或验证窗口无法打开时，不恢复未验证的工作区。
+                Log.Write("验证窗口异常: " + ex.Message);
+                if (!_sessionReplaced) await ExitFromAuthenticationAsync();
             }
+            finally { _authForm = null; _locked = _reloginShowing = false; }
         }
 
-        private void OnApiUnauthorized(object sender, EventArgs e)
+        private async Task ExitFromAuthenticationAsync()
         {
-            if (!IsHandleCreated || IsDisposed) return;
-            try { BeginInvoke(new Action(() => { var _ = ReloginAsync(); })); }
-            catch (InvalidOperationException) { }
+            if (_closing) return;
+            _closing = true;
+            _forceClose = true;
+            _sessionTimer.Stop();
+            _syncTimer.Stop();
+            CloseAllTabs();
+            _creds.Revoke();
+            // 退出不依赖 Gate 可达；给注销审计一个短暂机会，不阻塞关窗。
+            await Task.WhenAny(_api.LogoutAsync(), Task.Delay(1000));
+            Close();
+        }
+
+        private async Task CheckSessionAsync(bool repeatIfBusy)
+        {
+            if (_closing || _sessionReplaced || IsDisposed) return;
+            if (_checkingSession) { _repeatSessionCheck |= repeatIfBusy; return; }
+            _checkingSession = true;
+            try
+            {
+                do
+                {
+                    _repeatSessionCheck = false;
+                    try { await _api.CheckSessionAsync(); }
+                    catch (ApiException ex) when (ex.IsUnauthorized || ex.StatusCode == 0 || ex.StatusCode >= 500) { }
+                    catch (Exception ex) { if (!_closing) Log.Write("检查登录状态失败: " + ex.Message); }
+                } while (_repeatSessionCheck && !_closing && !_sessionReplaced);
+            }
+            finally { _checkingSession = false; }
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume) QueueSessionCheck();
+        }
+
+        private void OnNetworkAvailabilityChanged(object sender, NetworkAvailabilityEventArgs e)
+        {
+            if (e.IsAvailable) QueueSessionCheck();
+        }
+
+        private void OnNetworkAddressChanged(object sender, EventArgs e) => QueueSessionCheck();
+
+        private void QueueSessionCheck() => RunOnUi(() => { var _ = CheckSessionAsync(true); });
+
+        private void RunOnUi(Action action)
+        {
+            if (!IsHandleCreated || IsDisposed || Disposing) return;
+            try { BeginInvoke(action); } catch (InvalidOperationException) { }
+        }
+
+        private void OnApiUnauthorized(ApiException error, string bearer)
+        {
+            RunOnUi(() =>
+            {
+                if (_closing || _sessionReplaced) return;
+                if (!error.RequiresFreshLogin)
+                {
+                    if (bearer == _api.AccessToken) _ = ReloginAsync();
+                    return;
+                }
+                _sessionReplaced = true;
+                LoginNotice = error.IsSessionReplaced ? ReplacedNotice : "登录凭证已失效，请重新登录";
+                _forceClose = true;
+                _shell.Visible = false;
+                _authForm?.CloseForSessionReplacement();
+                _picker?.Close();
+                _creds.Revoke();
+                // 销毁 RDP 控件及重连计时，不能用旧凭证发注销请求影响接管者。
+                Close();
+            });
         }
 
         // ---------------- 其他 ----------------
-
-        private async Task LogoutAsync()
-        {
-            if (!Ui.Confirm(this, "退出登录会断开所有远程桌面，并删除本机保存的 Windows 账号。确定吗？")) return;
-            CloseAllTabs();
-            _creds.Clear();
-            await _api.LogoutAsync();
-            LogoutRequested = true;
-            Close();
-        }
 
         private void CloseAllTabs()
         {
@@ -470,14 +619,19 @@ namespace Yunway.Client.Forms
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             int connected = _tabs.TabPages.Cast<TabPage>().Select(TabOf).Count(t => t != null && t.State == RdpState.Connected);
-            if (!LogoutRequested && !_forceClose && connected > 0 && e.CloseReason == CloseReason.UserClosing &&
+            if (!_forceClose && connected > 0 && e.CloseReason == CloseReason.UserClosing &&
                 !Ui.Confirm(this, string.Format("还有 {0} 个远程桌面连接，退出云栈会全部断开（Windows 上的程序会保留）。确定退出吗？", connected)))
             {
                 e.Cancel = true;
                 return;
             }
+            _closing = true;
             _syncTimer.Stop();
             _idleTimer.Stop();
+            _sessionTimer.Stop();
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             _api.Unauthorized -= OnApiUnauthorized;
             _tabs.SelectedIndexChanged -= OnTabChanged;
             _tabMenu.Dispose();

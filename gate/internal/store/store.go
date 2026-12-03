@@ -36,9 +36,11 @@ type User struct {
 	IsAdmin       bool   `json:"is_admin"`
 	Disabled      bool   `json:"disabled"`
 	// TokenGen 是令牌代次，加一后该用户所有已登录的会话失效。
-	TokenGen  uint32    `json:"token_gen"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	TokenGen      uint32    `json:"token_gen"`
+	ClientSession uint64    `json:"client_session,omitempty"`
+	LastTOTPStep  int64     `json:"last_totp_step,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Server 是一台 Windows 服务器。
@@ -139,6 +141,12 @@ func Open(dir string) (*Store, error) {
 
 // Path 返回状态文件路径。
 func (s *Store) Path() string { return s.path }
+
+// ReadCurrent reads the authoritative file without the Snapshot stale-cache fallback.
+func (s *Store) ReadCurrent() (*State, error) {
+	st, _, err := s.readFile()
+	return st, err
+}
 
 // Snapshot 返回当前数据的只读快照。文件被其他进程修改过时会先重新加载。
 func (s *Store) Snapshot() *State {

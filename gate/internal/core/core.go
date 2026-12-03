@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
+
 	"time"
 
 	"yunway/gate/internal/alert"
@@ -40,10 +40,7 @@ type Core struct {
 	// ProxyCert 是代理端口外层 TLS 的证书（没有配置时第一次使用自动生成）。
 	ProxyCert *proxy.CertSource
 
-	limiter   *loginLimiter
-	totpMu    sync.Mutex
-	totpSteps map[string]int64 // 用户最后一次使用的 TOTP 时间窗口，防止重放
-
+	limiter *loginLimiter
 }
 
 // Open 根据配置打开核心对象。
@@ -88,15 +85,14 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 		Cfg:       cfg,
 		Store:     st,
 		Keys:      keys,
-		Signer:    token.NewSigner(keys.SubKey("conn-token-v2"), keys.SubKey("access-token"), keys.SubKey("csrf")),
+		Signer:    token.NewSigner(keys.SubKey("conn-token-v3"), keys.SubKey("access-token"), keys.SubKey("csrf")),
 		Audit:     audit,
 		Sessions:  sessions,
 		Alert: alert.New(cfg.Alert.WebhookURL, cfg.Alert.Window.Duration,
 			cfg.Alert.LoginFailureThreshold, cfg.Alert.TokenRejectThreshold, log),
-		Log:       log,
-		Now:       time.Now,
-		limiter:   newLoginLimiter(cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
-		totpSteps: map[string]int64{},
+		Log:     log,
+		Now:     time.Now,
+		limiter: newLoginLimiter(cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
 	}
 	return c, nil
 }
@@ -184,20 +180,44 @@ func (e *LockedError) Is(target error) bool { return target == ErrLocked }
 
 // Login 校验用户名、密码和（如已开启）TOTP 验证码。requireAdmin 为 true 时只允许管理员。
 func (c *Core) Login(username, pw, code, ip string, requireAdmin bool, channel string) (*store.User, error) {
+	return c.login(username, pw, code, ip, requireAdmin, channel+".login", func(verified *store.User, step int64) (*store.User, error) {
+		if step == 0 {
+			return verified, nil
+		}
+		var current *store.User
+		err := c.Store.Update(func(st *store.State) error {
+			current = st.UserByID(verified.ID)
+			if err := verifyLoginCurrent(current, verified); err != nil {
+				return err
+			}
+			if requireAdmin && !current.IsAdmin {
+				return ErrNotAdmin
+			}
+			return consumeTOTPStep(current, step)
+		})
+		return current, err
+	})
+}
+
+func (c *Core) login(username, pw, code, ip string, requireAdmin bool, action string, complete func(*store.User, int64) (*store.User, error)) (*store.User, error) {
 	now := c.Now()
 	username = strings.TrimSpace(username)
 	if wait := c.limiter.blocked(now, "u:"+strings.ToLower(username), "ip:"+ip); wait > 0 {
-		c.Record(AuditEntry{Action: channel + ".login", Username: username, IP: ip, Detail: "locked"})
+		c.Record(AuditEntry{Action: action, Username: username, IP: ip, Detail: "locked"})
 		return nil, &LockedError{RetryAfter: wait}
 	}
 	fail := func(err error, detail string) (*store.User, error) {
 		c.limiter.fail(now, "u:"+strings.ToLower(username), "ip:"+ip)
 		c.Alert.Record(alert.LoginFailure, fmt.Sprintf("%s 登录 %s 失败（%s）", ip, username, detail))
-		c.Record(AuditEntry{Action: channel + ".login", Username: username, IP: ip, Detail: detail})
+		c.Record(AuditEntry{Action: action, Username: username, IP: ip, Detail: detail})
 		return nil, err
 	}
 
-	u := c.Store.Snapshot().UserByName(username)
+	st, err := c.Store.ReadCurrent()
+	if err != nil {
+		return nil, err
+	}
+	u := st.UserByName(username)
 	if u == nil {
 		password.VerifyDummy(pw)
 		return fail(ErrInvalidLogin, "unknown_user")
@@ -211,6 +231,7 @@ func (c *Core) Login(username, pw, code, ip string, requireAdmin bool, channel s
 	if requireAdmin && !u.IsAdmin {
 		return fail(ErrNotAdmin, "not_admin")
 	}
+	var step int64
 	if u.TOTPSecretEnc != "" {
 		if strings.TrimSpace(code) == "" {
 			// 密码正确但没填验证码：不计入失败次数，提示客户端补充验证码。
@@ -220,22 +241,44 @@ func (c *Core) Login(username, pw, code, ip string, requireAdmin bool, channel s
 		if err != nil {
 			return fail(ErrTOTPInvalid, "totp_decrypt")
 		}
-		step, ok := totp.Verify(sec, code, now, 1)
+		var ok bool
+		step, ok = totp.Verify(sec, code, now, 1)
 		if !ok {
 			return fail(ErrTOTPInvalid, "bad_totp")
 		}
-		c.totpMu.Lock()
-		last := c.totpSteps[u.ID]
-		if step <= last {
-			c.totpMu.Unlock()
-			return fail(ErrTOTPInvalid, "totp_replay")
-		}
-		c.totpSteps[u.ID] = step
-		c.totpMu.Unlock()
+	}
+	u, err = complete(u, step)
+	if errors.Is(err, ErrTOTPInvalid) {
+		return fail(err, "totp_replay")
+	}
+	if err != nil {
+		return nil, err
 	}
 	c.limiter.success("u:"+strings.ToLower(username), "ip:"+ip)
-	c.Record(AuditEntry{Action: channel + ".login", OK: true, UserID: u.ID, Username: u.Username, IP: ip})
+	c.Record(AuditEntry{Action: action, OK: true, UserID: u.ID, Username: u.Username, IP: ip})
 	return u, nil
+}
+
+// The verified password and TOTP were checked outside the shared write lock.
+// Confirm that their account state still applies before consuming or issuing anything.
+func verifyLoginCurrent(current, verified *store.User) error {
+	if current == nil || current.PasswordHash != verified.PasswordHash || current.TOTPSecretEnc != verified.TOTPSecretEnc || current.TokenGen != verified.TokenGen {
+		return ErrInvalidLogin
+	}
+	if current.Disabled {
+		return ErrUserDisabled
+	}
+	return nil
+}
+
+func consumeTOTPStep(current *store.User, step int64) error {
+	if step != 0 {
+		if step <= current.LastTOTPStep {
+			return ErrTOTPInvalid
+		}
+		current.LastTOTPStep = step
+	}
+	return nil
 }
 
 // ---------- 连接令牌 ----------
@@ -273,7 +316,7 @@ func (c *Core) Authorize(tok, clientIP string) (*proxy.Target, error) {
 		c.Alert.Record(alert.TokenReject, fmt.Sprintf("%s：%v", clientIP, err))
 		return nil, err
 	}
-	err = c.Store.ConsumeConnection(hex.EncodeToString(claims.Nonce[:]), claims.UserID, claims.ServerID, claims.Expiry, c.Now)
+	err = c.Store.ConsumeConnection(hex.EncodeToString(claims.Nonce[:]), claims.UserID, claims.ServerID, claims.Session, claims.Gen, claims.Expiry, c.Now)
 	if errors.Is(err, store.ErrConnectionExpired) {
 		return nil, token.ErrExpired
 	}
@@ -284,7 +327,12 @@ func (c *Core) Authorize(tok, clientIP string) (*proxy.Target, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.connectionTarget(claims.UserID, claims.ServerID)
+	target, err := c.connectionTarget(claims.UserID, claims.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	target.ClientSession, target.UserGen = claims.Session, claims.Gen
+	return target, nil
 }
 
 func (c *Core) connectionTarget(userID, serverID string) (*proxy.Target, error) {
@@ -320,15 +368,22 @@ func (c *Core) BlockReconnect(userID, serverID string, d time.Duration) error {
 // OnSessionStart / OnSessionEnd 是代理回调：写审计和会话记录。
 func (c *Core) OnSessionStart(info proxy.SessionInfo) error {
 	// 此时会话已进入在线列表。补查拨号期间提交的禁用、撤权或禁连，封住与踢线并发的窗口。
-	if _, err := c.connectionTarget(info.UserID, info.ServerID); err != nil {
-		return err
-	}
-	if err := c.Store.CheckReconnect(info.UserID, info.ServerID, c.Now); err != nil {
+	if err := c.CheckProxySession(info); err != nil {
 		return err
 	}
 	c.Record(AuditEntry{Action: "session.start", OK: true, UserID: info.UserID, Username: info.Username,
 		ServerID: info.ServerID, ServerName: info.ServerName, IP: info.ClientIP, Detail: info.ID})
 	return nil
+}
+
+func (c *Core) CheckProxySession(info proxy.SessionInfo) error {
+	if info.ClientSession != 0 {
+		return c.Store.CheckClientConnection(info.UserID, info.ServerID, info.ClientSession, info.UserGen, time.Time{}, c.Now)
+	}
+	if _, err := c.connectionTarget(info.UserID, info.ServerID); err != nil {
+		return err
+	}
+	return c.Store.CheckReconnect(info.UserID, info.ServerID, c.Now)
 }
 
 func (c *Core) OnSessionEnd(rec proxy.SessionRecord) {

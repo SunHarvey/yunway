@@ -33,6 +33,7 @@ namespace Yunway.Client.Services
         private readonly string _path;
         private readonly byte[] _entropy;
         private readonly object _lock = new object();
+        private bool _revoked;
         private Dictionary<string, StoredCredential> _items = new Dictionary<string, StoredCredential>();
 
         public CredentialStore(string gateUrl, string userId)
@@ -111,6 +112,7 @@ namespace Yunway.Client.Services
         {
             lock (_lock)
             {
+                if (_revoked) return;
                 _items[serverId] = cred;
                 SaveLocked();
             }
@@ -139,6 +141,15 @@ namespace Yunway.Client.Services
         }
 
         /// <summary>删除这个账号在本机保存的全部凭据（退出登录时调用）。</summary>
+        public void Revoke()
+        {
+            lock (_lock)
+            {
+                _revoked = true;
+                Clear();
+            }
+        }
+
         public void Clear()
         {
             lock (_lock)

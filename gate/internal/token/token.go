@@ -100,10 +100,16 @@ type ConnClaims struct {
 	IPBound  bool
 	IPTag    [4]byte
 	Nonce    [8]byte
+	Session  uint64 // zero for privileged CLI tickets
+	Gen      uint32
 }
 
 // IssueConn 签发连接令牌。clientIP 为空表示不绑定 IP（命令行测试用）。
 func (s *Signer) IssueConn(userID, serverID, clientIP string, ttl time.Duration, now time.Time) (string, ConnClaims, error) {
+	return s.IssueSessionConn(userID, serverID, clientIP, 0, 0, ttl, now)
+}
+
+func (s *Signer) IssueSessionConn(userID, serverID, clientIP string, session uint64, gen uint32, ttl time.Duration, now time.Time) (string, ConnClaims, error) {
 	uid, ok1 := ids.ToBytes(userID)
 	sid, ok2 := ids.ToBytes(serverID)
 	if !ok1 || !ok2 {
@@ -114,6 +120,8 @@ func (s *Signer) IssueConn(userID, serverID, clientIP string, ttl time.Duration,
 		ServerID: serverID,
 		Expiry:   now.Add(ttl).Truncate(time.Second),
 		Nonce:    randomNonce(),
+		Session:  session,
+		Gen:      gen,
 	}
 	body := make([]byte, connBodyLen)
 	body[0] = connVersion
@@ -127,6 +135,11 @@ func (s *Signer) IssueConn(userID, serverID, clientIP string, ttl time.Duration,
 	copy(body[14:22], sid[:])
 	copy(body[22:26], c.IPTag[:])
 	copy(body[26:34], c.Nonce[:])
+	if session != 0 {
+		body[0] = 2
+		body = binary.BigEndian.AppendUint64(body, session)
+		body = binary.BigEndian.AppendUint32(body, gen)
+	}
 	full := append(body, mac(s.connKey, body)...)
 	return ConnPrefix + b64.EncodeToString(full), c, nil
 }
@@ -139,10 +152,13 @@ func (s *Signer) ParseConn(tok, clientIP string, checkIP bool, now time.Time) (C
 		return c, ErrMalformed
 	}
 	raw, err := b64.DecodeString(strings.TrimPrefix(tok, ConnPrefix))
-	if err != nil || len(raw) != connBodyLen+macLen || raw[0] != connVersion {
+	if err != nil || len(raw) < connBodyLen+macLen {
 		return c, ErrMalformed
 	}
-	body, sig := raw[:connBodyLen], raw[connBodyLen:]
+	body, sig := raw[:len(raw)-macLen], raw[len(raw)-macLen:]
+	if !((body[0] == connVersion && len(body) == connBodyLen) || (body[0] == 2 && len(body) == connBodyLen+12)) {
+		return c, ErrMalformed
+	}
 	if !hmac.Equal(sig, mac(s.connKey, body)) {
 		return c, ErrSignature
 	}
@@ -155,6 +171,13 @@ func (s *Signer) ParseConn(tok, clientIP string, checkIP bool, now time.Time) (C
 	c.IPBound = body[1]&flagIPBound != 0
 	copy(c.IPTag[:], body[22:26])
 	copy(c.Nonce[:], body[26:34])
+	if body[0] == 2 {
+		c.Session = binary.BigEndian.Uint64(body[34:42])
+		c.Gen = binary.BigEndian.Uint32(body[42:46])
+		if c.Session == 0 {
+			return c, ErrMalformed
+		}
+	}
 	if !now.Before(c.Expiry) {
 		return c, ErrExpired
 	}
@@ -169,18 +192,27 @@ type AccessClaims struct {
 	Kind   byte
 	UserID string
 	// Gen 是用户的令牌代次。用户改密码、被禁用或管理员"强制下线"时代次加一，旧令牌全部失效。
-	Gen    uint32
-	Expiry time.Time
-	Nonce  [8]byte
+	Gen     uint32
+	Expiry  time.Time
+	Nonce   [8]byte
+	Session uint64 // signed client session identifier; zero for legacy/admin bearers
 }
 
 // IssueAccess 签发访问令牌。
 func (s *Signer) IssueAccess(kind byte, userID string, gen uint32, ttl time.Duration, now time.Time) (string, AccessClaims, error) {
+	return s.issueAccess(kind, userID, gen, 0, ttl, now)
+}
+
+func (s *Signer) IssueClientAccess(userID string, gen uint32, session uint64, ttl time.Duration, now time.Time) (string, AccessClaims, error) {
+	return s.issueAccess(KindClient, userID, gen, session, ttl, now)
+}
+
+func (s *Signer) issueAccess(kind byte, userID string, gen uint32, session uint64, ttl time.Duration, now time.Time) (string, AccessClaims, error) {
 	uid, ok := ids.ToBytes(userID)
 	if !ok {
 		return "", AccessClaims{}, errors.New("用户 ID 格式错误")
 	}
-	c := AccessClaims{Kind: kind, UserID: userID, Gen: gen, Expiry: now.Add(ttl).Truncate(time.Second), Nonce: randomNonce()}
+	c := AccessClaims{Kind: kind, UserID: userID, Gen: gen, Expiry: now.Add(ttl).Truncate(time.Second), Nonce: randomNonce(), Session: session}
 	body := make([]byte, accessBodyLn)
 	body[0] = 1
 	body[1] = kind
@@ -188,6 +220,10 @@ func (s *Signer) IssueAccess(kind byte, userID string, gen uint32, ttl time.Dura
 	copy(body[6:14], uid[:])
 	binary.BigEndian.PutUint32(body[14:18], gen)
 	copy(body[18:26], c.Nonce[:])
+	if session != 0 {
+		body[0] = 2
+		body = binary.BigEndian.AppendUint64(body, session)
+	}
 	full := append(body, mac(s.accessKey, body)...)
 	return AccessPrefix + b64.EncodeToString(full), c, nil
 }
@@ -199,10 +235,13 @@ func (s *Signer) ParseAccess(tok string, kind byte, now time.Time) (AccessClaims
 		return c, ErrMalformed
 	}
 	raw, err := b64.DecodeString(strings.TrimPrefix(tok, AccessPrefix))
-	if err != nil || len(raw) != accessBodyLn+macLen || raw[0] != 1 {
+	if err != nil || len(raw) < accessBodyLn+macLen {
 		return c, ErrMalformed
 	}
-	body, sig := raw[:accessBodyLn], raw[accessBodyLn:]
+	body, sig := raw[:len(raw)-macLen], raw[len(raw)-macLen:]
+	if !((body[0] == 1 && len(body) == accessBodyLn) || (body[0] == 2 && len(body) == accessBodyLn+8 && body[1] == KindClient)) {
+		return c, ErrMalformed
+	}
 	if !hmac.Equal(sig, mac(s.accessKey, body)) {
 		return c, ErrSignature
 	}
@@ -216,6 +255,13 @@ func (s *Signer) ParseAccess(tok string, kind byte, now time.Time) (AccessClaims
 	c.UserID = ids.FromBytes(uid)
 	c.Gen = binary.BigEndian.Uint32(body[14:18])
 	copy(c.Nonce[:], body[18:26])
+	if body[0] == 2 {
+		c.Session = binary.BigEndian.Uint64(body[26:34])
+		if c.Session == 0 {
+			return c, ErrMalformed
+		}
+	}
+	// ErrExpired still returns authenticated claims. Reauth checks the current session separately.
 	if !now.Before(c.Expiry) {
 		return c, ErrExpired
 	}

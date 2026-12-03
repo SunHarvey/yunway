@@ -8,7 +8,9 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/login` | 登录。请求 `{"username","password","totp_code"}`；返回 `{"access_token","expires_at","user"}` |
+| POST | `/api/v1/login` | 新登录，无需 Bearer；成功后取代该账号之前的客户端会话 |
+| GET | `/api/v1/session` | 用当前 Bearer 查状态；`200 {}`，或 `401 session_replaced` / `401 session_expired` |
+| POST | `/api/v1/session/reauth` | 使用已有 Bearer（允许自然过期）和与登录相同的 JSON 复验当前会话；不会接管其他会话 |
 | POST | `/api/v1/logout` | 退出（只记审计，客户端丢弃令牌即可） |
 | GET | `/api/v1/me` | 当前用户 |
 | GET | `/api/v1/servers` | 有权限的服务器：`{"servers":[{"id","name","group","description","has_credential","credential_version","credential_id"}],"client":{"latest_version","download_url"}}` |
@@ -17,17 +19,25 @@
 | GET | `/api/v1/version` | 客户端最新版本（不需要登录） |
 | GET | `/healthz` | 健康检查，返回 ok |
 
-登录错误代码：`invalid_credentials`、`totp_required`（需要填二次验证码）、`totp_invalid`、`locked`（失败次数过多，响应头 `Retry-After` 为等待秒数）、`disabled`。
+登录和复验请求为 `{"username":"…","password":"…","totp_code":"…"}`；仅在已启用 TOTP 时需要 `totp_code`。成功均为 `200`，返回 `{"access_token":"…","expires_at":"…","user":{"id":"…","username":"…","display_name":"…","totp_enabled":false}}`，`expires_at` 是 RFC 3339 时间。复验用户名必须与 Bearer 所属账号相同。错误包括 `400 bad_request`、`401 invalid_credentials`、`401 totp_required`、`401 totp_invalid`（也包括同一账号跨 Gate 或跨客户端/管理控制台重用同一个验证码时间窗）、`403 disabled`、`429 locked`（`Retry-After` 为等待秒数）。
 
-其他错误代码：`unauthorized`（登录失效）、`not_found`（服务器不存在或没有权限）、`no_credential`（没有配置 Windows 账号）、`kicked`（被管理员断开，暂时不能重连）。
+客户端 Bearer 接口还使用 `401 session_replaced`（被更新的客户端登录取代，即使旧 Bearer 此时也已过期）、`401 session_expired`（当前 Bearer 自然过期）和 `401 session_revoked`（Bearer 缺失、无效或已撤销，需主动重新登录）。复验时自然过期本身不会导致失败；成功后续签 Bearer、保留同一客户端会话及其 RDP 连接。同一会话中此前签发的 Bearer 仍遵循其各自的有效期。遇到 `session_replaced` 不要自动改用 `/login`，因为 `/login` 是主动接管。无法核对共享状态时返回 `500 internal`，不使用过时快照放行。
+
+新登录仅在密码和所需的 TOTP 校验成功后提交。会话按账号区分（同一 NAT 也生效）；所有 Gate 实例共享会话状态。旧客户端 Bearer 和尚未使用的 API 连接令牌立即失效，正常通信的旧 Gate（包括正在排空的进程）同步关闭被替换会话的代理连接。不调用 Windows 注销，也不影响其他账号、管理员 Web 登录或运维 CLI 独立签发的测试令牌。若 IPC 通知失败，本次登录不返回成功或签发给客户端新的 Bearer，已提交的会话代次不回滚，客户端应稍后重新登录。进程在提交后崩溃或通知失败时，仍可运行的旧 Gate 在约一秒一次的共享状态核对中补断；完全卡死的进程不能保证立即关断。客户端 `/logout` 仍只记录审计。
+
+其他错误代码：`not_found`（服务器不存在或没有权限）、`no_credential`（没有配置 Windows 账号）、`kicked`（被管理员断开，暂时不能重连）。
 
 领连接令牌时还可能返回：`pubkey_mismatch`（409，Windows 证书和记录的不一致）、`nla_required`（409，Windows 没有开启网络级身份验证）、`server_unreachable`（502，Gate 连不上这台 Windows，客户端自动重连时会继续重试）。
 
 ## 连接令牌
 
-格式为 `yw1.` + base64url（50 字节：版本、标志、过期时间、用户 ID、服务器 ID、客户端 IP 标签、随机数、HMAC-SHA256 截断 16 字节），总长 71 个字符。
+格式为 `yw1.` + base64url；客户端须把它当作不透明字符串。API 签发的令牌包含客户端会话和账号令牌代次（总长 87 个字符），运维 CLI 的独立令牌总长 71 个字符。两者都使用截断到 16 字节的 HMAC-SHA256。
 
-客户端把令牌放进 RDP 的 `loadbalanceinfo`，代理从 X.224 连接请求的路由令牌里读出，校验签名、有效期、客户端 IP 和一次性使用后，再连接对应的 Windows。
+客户端把令牌放进 RDP 的 `loadbalanceinfo`，代理从 X.224 连接请求的路由令牌里读出，校验签名、有效期、客户端 IP、会话（API 令牌）和一次性使用后，再连接对应的 Windows。
+
+### 升级与回退
+
+不要混跑旧版和新版 Gate（包括旧版服务的排空进程及可能写入同一数据目录的旧版运维 CLI）。旧版不检查客户端会话，不会响应接管通知；旧版写入状态文件还可能丢掉新版会话字段。在开放新版 HTTP/RDP 流量前停止或完全排空旧进程；仍由旧进程持有的 RDP 连接需随旧进程关闭，不会自动迁移。升级前的客户端 Bearer 不可复验，需重新登录；升级前签发的连接令牌需重新领取。已有管理员 Web 会话的格式不变。不要把旧状态备份直接覆盖到运行中的 Gate；回滚状态可能恢复历史的认证状态，恢复上线前应撤销受影响账号会话并关闭旧代理连接。
 
 ## 代理端口的外层 TLS
 

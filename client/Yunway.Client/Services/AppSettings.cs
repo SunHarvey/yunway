@@ -61,6 +61,8 @@ namespace Yunway.Client.Services
     [DataContract]
     public sealed class AppSettings
     {
+        [DataMember(Name = "sidebar_collapsed", EmitDefaultValue = false)] public bool SidebarCollapsed { get; set; }
+
         [DataMember(Name = "last_username")] public string LastUsername { get; set; }
 
         [DataMember(Name = "recent_owner", EmitDefaultValue = false)] public string RecentOwner { get; set; }

@@ -1,8 +1,10 @@
 // Package api 实现云栈客户端调用的 HTTPS 接口，以及 Windows 改密代理调用的接口。
 //
-// 客户端接口（需要登录的接口在请求头带 Authorization: Bearer <访问令牌>）：
+// 客户端接口（需要登录的接口在请求头带 Authorization: Bearer ***）
 //
 //	POST /api/v1/login                     登录
+//	GET  /api/v1/session                   当前客户端会话状态
+//	POST /api/v1/session/reauth            复验当前会话
 //	POST /api/v1/logout                    退出（客户端丢弃令牌即可，这里只记审计）
 //	GET  /api/v1/me                        当前用户
 //	GET  /api/v1/servers                   有权限的服务器列表
@@ -41,6 +43,8 @@ func New(c *core.Core) *API { return &API{c: c} }
 // Register 注册路由。
 func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/login", a.login)
+	mux.Handle("GET /api/v1/session", a.auth(a.session))
+	mux.HandleFunc("POST /api/v1/session/reauth", a.reauth)
 	mux.HandleFunc("GET /api/v1/version", a.version)
 	mux.Handle("POST /api/v1/logout", a.auth(a.logout))
 	mux.Handle("GET /api/v1/me", a.auth(a.me))
@@ -79,32 +83,43 @@ func readJSON(r *http.Request, v any) error {
 }
 
 type ctxUser struct {
-	user *store.User
-	ip   string
+	user   *store.User
+	ip     string
+	claims token.AccessClaims
 }
 
 type authedHandler func(w http.ResponseWriter, r *http.Request, cu ctxUser)
 
-// auth 校验访问令牌，并确认用户存在、未禁用、令牌代次一致。
+func bearer(r *http.Request) string {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
+func writeSessionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrSessionReplaced):
+		writeErr(w, http.StatusUnauthorized, "session_replaced", err.Error())
+	case errors.Is(err, store.ErrSessionRevoked):
+		writeErr(w, http.StatusUnauthorized, "session_revoked", err.Error())
+	case errors.Is(err, store.ErrSessionExpired):
+		writeErr(w, http.StatusUnauthorized, "session_expired", err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", "Gate 暂时无法核对会话，请稍后重试")
+	}
+}
+
+// auth 校验访问令牌和当前客户端会话。
 func (a *API) auth(h authedHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hdr := r.Header.Get("Authorization")
-		tok, ok := strings.CutPrefix(hdr, "Bearer ")
-		if !ok {
-			writeErr(w, http.StatusUnauthorized, "unauthorized", "请先登录")
-			return
-		}
-		claims, err := a.c.Signer.ParseAccess(strings.TrimSpace(tok), token.KindClient, a.c.Now())
+		u, claims, err := a.c.AuthenticateClient(bearer(r), false)
 		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "unauthorized", "登录已过期，请重新登录")
+			writeSessionError(w, err)
 			return
 		}
-		u := a.c.Store.Snapshot().UserByID(claims.UserID)
-		if u == nil || u.Disabled || u.TokenGen != claims.Gen {
-			writeErr(w, http.StatusUnauthorized, "unauthorized", "登录已失效，请重新登录")
-			return
-		}
-		h(w, r, ctxUser{user: u, ip: a.c.ClientIP(r)})
+		h(w, r, ctxUser{user: u, ip: a.c.ClientIP(r), claims: claims})
 	})
 }
 
@@ -134,13 +149,30 @@ func toUserInfo(u *store.User) userInfo {
 }
 
 func (a *API) login(w http.ResponseWriter, r *http.Request) {
+	a.finishLogin(w, r, nil)
+}
+
+func (a *API) reauth(w http.ResponseWriter, r *http.Request) {
+	_, claims, err := a.c.AuthenticateClient(bearer(r), true)
+	if err != nil {
+		writeSessionError(w, err)
+		return
+	}
+	a.finishLogin(w, r, &claims)
+}
+
+func (a *API) session(w http.ResponseWriter, r *http.Request, cu ctxUser) {
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (a *API) finishLogin(w http.ResponseWriter, r *http.Request, prior *token.AccessClaims) {
 	var req loginReq
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	ip := a.c.ClientIP(r)
-	u, err := a.c.Login(req.Username, req.Password, req.TOTPCode, ip, false, "client")
+	u, tok, claims, err := a.c.ClientLogin(req.Username, req.Password, req.TOTPCode, ip, prior)
 	if err != nil {
 		var le *core.LockedError
 		switch {
@@ -153,15 +185,11 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "totp_invalid", err.Error())
 		case errors.Is(err, core.ErrUserDisabled):
 			writeErr(w, http.StatusForbidden, "disabled", err.Error())
-		default:
+		case errors.Is(err, core.ErrInvalidLogin):
 			writeErr(w, http.StatusUnauthorized, "invalid_credentials", core.ErrInvalidLogin.Error())
+		default:
+			writeSessionError(w, err)
 		}
-		return
-	}
-	tok, claims, err := a.c.Signer.IssueAccess(token.KindClient, u.ID, u.TokenGen,
-		a.c.Cfg.Security.ClientSessionTTL.Duration, a.c.Now())
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", "签发令牌失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, loginResp{AccessToken: tok, ExpiresAt: claims.Expiry, User: toUserInfo(u)})
@@ -257,6 +285,10 @@ func (a *API) credential(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		writeErr(w, http.StatusInternalServerError, "internal", "读取账号失败，请联系管理员")
 		return
 	}
+	if _, _, err := a.c.AuthenticateClient(bearer(r), false); err != nil {
+		writeSessionError(w, err)
+		return
+	}
 	a.c.Record(core.AuditEntry{Action: "credential.fetch", OK: true, UserID: cu.user.ID, Username: cu.user.Username,
 		ServerID: s.ID, ServerName: s.Name, IP: cu.ip, Detail: fmt.Sprintf("Windows 账号 %s 版本 %d", cr.Username, cr.Version)})
 	writeJSON(w, http.StatusOK, credentialResp{CredentialID: cr.ID, Username: cr.Username, Password: pw, Version: cr.Version})
@@ -310,7 +342,7 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	if a.c.Cfg.Proxy.SkipClientIPCheck {
 		bindIP = ""
 	}
-	tok, err := a.c.IssueConnToken(cu.user.ID, s.ID, bindIP, 0)
+	tok, err := a.c.IssueClientConnToken(cu.claims, s.ID, bindIP)
 	if err != nil {
 		writeConnectError(w, s.Name, err)
 		return
@@ -332,7 +364,9 @@ func writeConnectError(w http.ResponseWriter, serverName string, err error) {
 	case errors.As(err, &blocked):
 		minutes := (blocked.Remaining + time.Minute - 1) / time.Minute
 		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf("管理员已断开你与 %s 的连接，请 %d 分钟后再试", serverName, minutes))
-	case errors.Is(err, core.ErrUserDisabled), errors.Is(err, core.ErrNotGranted), errors.Is(err, core.ErrServerUnknown):
+	case errors.Is(err, store.ErrSessionReplaced), errors.Is(err, store.ErrSessionExpired), errors.Is(err, store.ErrSessionRevoked):
+		writeSessionError(w, err)
+	case errors.Is(err, core.ErrUserDisabled), errors.Is(err, core.ErrNotGranted), errors.Is(err, core.ErrServerUnknown), errors.Is(err, store.ErrConnectionNotGranted):
 		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", "Gate 暂时无法核对连接授权，请稍后重试")

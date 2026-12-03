@@ -19,22 +19,23 @@ namespace Yunway.Client
             Log.Write("云栈启动，版本 " + AppInfo.Version);
 
             var settings = AppSettings.Load();
+            string notice = null;
             while (true)
             {
                 ApiClient api;
                 using (var login = new LoginForm(settings))
                 {
+                    login.ShowNotice(notice);
                     if (login.ShowDialog() != DialogResult.OK) return;
                     api = login.Api;
                 }
-                bool logout;
+                using (api)
                 using (var main = new MainForm(api, settings))
                 {
                     Application.Run(main);
-                    logout = main.LogoutRequested;
+                    notice = main.LoginNotice;
+                    if (notice == null) return;
                 }
-                api.Dispose();
-                if (!logout) return;
             }
         }
 

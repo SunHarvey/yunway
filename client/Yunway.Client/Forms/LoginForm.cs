@@ -23,6 +23,17 @@ namespace Yunway.Client.Forms
         private readonly LoginMode _mode;
         private readonly TextBox _user;
         private readonly TextBox _pass;
+        private readonly PasswordField _password;
+        private bool _exitRequested;
+        internal void CloseForSessionReplacement()
+        {
+            _exitRequested = true;
+            _password.Mask();
+            DialogResult = DialogResult.Abort;
+            Close();
+        }
+
+        internal void ShowNotice(string message) { _status.Text = message ?? ""; }
         private readonly TextBox _totp;
         private readonly Label _totpLabel;
         private readonly Label _status;
@@ -42,82 +53,129 @@ namespace Yunway.Client.Forms
             Text = mode == LoginMode.Login ? "云栈 - 登录" : mode == LoginMode.Unlock ? "云栈 - 已锁定" : "云栈 - 重新登录";
             Font = Ui.Font;
             Icon = Ui.WindowIcon;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = mode == LoginMode.Login ? FormBorderStyle.FixedDialog : FormBorderStyle.Sizable;
             MaximizeBox = false;
             MinimizeBox = mode == LoginMode.Login;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = mode == LoginMode.Login ? new Size(830, 440) : new Size(744, 426);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = mode == LoginMode.Login ? new Size(850, 440) : new Size(744, 426);
             ShowInTaskbar = mode == LoginMode.Login;
             TopMost = mode == LoginMode.Unlock;
             BackColor = Color.White;
             ForeColor = Ui.Ink;
 
-            var dest = mode == LoginMode.Login ? Destination.Login : mode == LoginMode.Unlock ? Destination.Lock : Destination.Relogin;
-            var rail = new NavigationRail(dest, null, false) { Width = 142 };
-            var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 16, 24, 16) };
             bool initial = mode == LoginMode.Login;
-            var sky = new SkyPanel { Dock = initial ? DockStyle.Left : DockStyle.Top,
-                Width = 200, Height = 88, Padding = new Padding(18, 16, 18, 12) };
-            var title = mode == LoginMode.Login ? "登录云栈" : mode == LoginMode.Unlock ? "云栈已锁定" : "请重新登录";
+            var dest = initial ? Destination.Login : mode == LoginMode.Unlock ? Destination.Lock : Destination.Relogin;
+            var rail = new NavigationRail(dest, null, false) { Width = 142 };
+            var content = new Panel { Dock = DockStyle.Fill };
+            Panel host;
             if (initial)
             {
-                var brand = Ui.BrandHeading(Color.White, 36);
-                brand.Dock = DockStyle.Top;
-                sky.Controls.Add(brand);
+                host = new Panel { Dock = DockStyle.Fill };
+                var sky = new SkyPanel(SkyScene.Login) { Dock = DockStyle.Left,
+                    Width = 226, Padding = new Padding(22, 22, 22, 0) };
+                content.Controls.Add(host);
+                content.Controls.Add(sky);
             }
             else
             {
-                sky.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                    Font = Ui.TitleFont, BackColor = Color.Transparent, ForeColor = Color.White, Text = title });
+                host = new SkyPanel(SkyScene.Quiet) { Dock = DockStyle.Fill };
+                content.Controls.Add(host);
             }
-            var content = new Panel { Dock = DockStyle.Fill };
-            content.Controls.Add(body);
-            content.Controls.Add(sky);
-            Controls.Add(content);
-            Controls.Add(rail);
 
-            var sub = new Label { Dock = DockStyle.Top, Height = 36, ForeColor = Ui.Muted,
-                Text = mode == LoginMode.Login ? "连接你有权限的 Windows 服务器" :
+            var card = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1, RowCount = 11, GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
+                BackColor = Color.White, ForeColor = Ui.Ink, Margin = Padding.Empty,
+                Padding = initial ? Padding.Empty : new Padding(24, 18, 24, 12)
+            };
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int row = 0; row < card.RowCount; row++)
+                card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var title = initial ? "登录云栈" : mode == LoginMode.Unlock ? "云栈已锁定" : "请重新登录";
+            card.Controls.Add(new Label { Text = title, Font = Ui.TitleFont, AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6) }, 0, 0);
+            card.Controls.Add(new Label { AutoSize = true, ForeColor = Ui.Muted, Margin = new Padding(0, 0, 0, 8),
+                Text = initial ? "连接你有权限的 Windows 服务器" :
                     mode == LoginMode.Unlock ? "输入云栈密码解锁，已打开的远程会话会保留。" :
-                    "请验证云栈账号，已打开的远程会话会保留。" };
-            var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                    "请验证云栈账号，已打开的远程会话会保留。" }, 0, 1);
+
             _user = Ui.TextBox();
-            _pass = Ui.TextBox(true);
+            _user.ReadOnly = !initial;
+            _user.Text = existing != null && existing.User != null ? existing.User.Username : settings.LastUsername;
+            _password = new PasswordField();
+            _pass = _password.Input;
             _totp = Ui.TextBox();
             _totp.MaxLength = 6;
             _totpLabel = Ui.Label("二次验证码");
-            grid.Controls.Add(Ui.Label("云栈账号"), 0, 0);
-            grid.Controls.Add(_user, 0, 1);
-            grid.Controls.Add(Ui.Label("云栈密码"), 0, 2);
-            grid.Controls.Add(_pass, 0, 3);
-            grid.Controls.Add(_totpLabel, 0, 4);
-            grid.Controls.Add(_totp, 0, 5);
-            _status = new Label { Dock = DockStyle.Fill, ForeColor = Ui.ErrorColor, AutoEllipsis = true };
-            _ok = Ui.Button(mode == LoginMode.Unlock ? "解锁" : "登录", true);
-            _cancel = Ui.Button(mode == LoginMode.Login ? "取消" : "退出云栈");
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
-            actions.Controls.Add(_ok);
-            actions.Controls.Add(_cancel);
-            body.Controls.Add(_status);
-            body.Controls.Add(actions);
-            body.Controls.Add(grid);
-            body.Controls.Add(sub);
-            if (initial)
-                body.Controls.Add(new Label { Text = title, Font = Ui.TitleFont, Height = 42, Dock = DockStyle.Top });
-            _ok.Click += OnOk;
-            _cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
-            AcceptButton = _ok;
-            CancelButton = mode == LoginMode.Login ? _cancel : null;
-
-            _user.Text = existing != null && existing.User != null ? existing.User.Username : settings.LastUsername;
             bool showTotp = existing != null && existing.User != null && existing.User.TotpEnabled;
             _totp.Visible = _totpLabel.Visible = showTotp;
-            if (mode != LoginMode.Login)
+            if (initial)
             {
-                _user.ReadOnly = true;
+                card.Controls.Add(Ui.Label("云栈账号"), 0, 2);
+                card.Controls.Add(_user, 0, 3);
             }
+            else
+            {
+                string displayName = existing?.User?.DisplayName;
+                string account = string.IsNullOrWhiteSpace(displayName) || displayName == _user.Text
+                    ? _user.Text : displayName + "（" + _user.Text + "）";
+                card.Controls.Add(new Label { Text = account, AccessibleName = "当前账号：" + account,
+                    ForeColor = Ui.Ink, AutoEllipsis = true, Dock = DockStyle.Fill,
+                    Height = 27, Margin = new Padding(0, 1, 0, 3) }, 0, 3);
+                _user.Visible = false;
+                card.Controls.Add(_user, 0, 2);
+            }
+            card.Controls.Add(Ui.Label("云栈密码"), 0, 4);
+            card.Controls.Add(_password, 0, 5);
+            card.Controls.Add(_totpLabel, 0, 6);
+            card.Controls.Add(_totp, 0, 7);
+
+            _ok = Ui.Button(mode == LoginMode.Unlock ? "解锁" : "登录", true);
+            _ok.Dock = DockStyle.Fill;
+            _ok.Margin = new Padding(0, 10, 0, 0);
+            card.Controls.Add(_ok, 0, 8);
+            _cancel = Ui.Button(initial ? "取消" : "退出云栈");
+            _cancel.Anchor = AnchorStyles.None;
+            _cancel.ForeColor = Ui.Muted;
+            _cancel.FlatAppearance.BorderSize = 0;
+            _cancel.Margin = new Padding(0, 8, 0, 0);
+            card.Controls.Add(_cancel, 0, 9);
+            _status = new Label { Dock = DockStyle.Fill, Height = 36, ForeColor = Ui.ErrorColor,
+                AutoEllipsis = true, Margin = new Padding(0, 4, 0, 0) };
+            card.Controls.Add(_status, 0, 10);
+
+            CenterCard(host, card, initial ? 430 : 380);
+            Controls.Add(content);
+            Controls.Add(rail);
+
+            _ok.Click += OnOk;
+            _cancel.Click += (s, e) =>
+            {
+                _exitRequested = true;
+                _password.Mask();
+                DialogResult = DialogResult.Cancel;
+                Close();
+            };
+            AcceptButton = _ok;
+            CancelButton = mode == LoginMode.Login ? _cancel : null;
+        }
+
+        private static void CenterCard(Panel host, TableLayoutPanel card, int width)
+        {
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3,
+                BackColor = Color.Transparent };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            layout.Controls.Add(card, 1, 1);
+            host.Controls.Add(layout);
         }
 
         protected override void OnShown(EventArgs e)
@@ -129,22 +187,26 @@ namespace Yunway.Client.Forms
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (!_ok.Enabled && e.CloseReason == CloseReason.UserClosing && DialogResult != DialogResult.OK)
+            if (_mode == LoginMode.Login && !_ok.Enabled && !_exitRequested &&
+                e.CloseReason == CloseReason.UserClosing && DialogResult != DialogResult.OK)
             {
                 e.Cancel = true;
                 return;
             }
-            // 锁定窗口不能直接关掉绕过（只能解锁或退出云栈）
-            if (_mode == LoginMode.Unlock && e.CloseReason == CloseReason.UserClosing && DialogResult == DialogResult.None)
+            // 标题栏关闭与退出按钮等价：非 OK 使主窗口退出，不会返回未验证的工作区。
+            if (_mode != LoginMode.Login && e.CloseReason == CloseReason.UserClosing &&
+                !_exitRequested && DialogResult != DialogResult.OK)
             {
-                e.Cancel = true;
-                return;
+                _exitRequested = true;
+                DialogResult = DialogResult.Cancel;
             }
+            _password.Mask();
             base.OnFormClosing(e);
         }
 
         private async void OnOk(object sender, EventArgs e)
         {
+            _password.Mask();
             _status.Text = "";
             string gateUrl;
             try
@@ -172,7 +234,12 @@ namespace Yunway.Client.Forms
             {
                 if (_api == null) _api = new ApiClient(gateUrl);
                 string username = _user.Text.Trim();
-                Result = await _api.LoginAsync(username, _pass.Text, _totp.Visible ? _totp.Text.Trim() : "");
+                string code = _totp.Visible ? _totp.Text.Trim() : "";
+                var result = await (_mode == LoginMode.Login
+                    ? _api.LoginAsync(username, _pass.Text, code)
+                    : _api.ReauthenticateAsync(username, _pass.Text, code));
+                if (IsDisposed || _exitRequested) return;
+                Result = result;
                 _settings.LastUsername = username;
                 _settings.Save();
                 _pass.Text = "";
@@ -181,6 +248,7 @@ namespace Yunway.Client.Forms
             }
             catch (ApiException ex)
             {
+                if (IsDisposed || _exitRequested) return;
                 if (ex.Code == "totp_required")
                 {
                     _totp.Visible = _totpLabel.Visible = true;
@@ -203,11 +271,11 @@ namespace Yunway.Client.Forms
             catch (Exception ex)
             {
                 Log.Write("登录异常: " + ex);
-                _status.Text = "登录失败：" + ex.Message;
+                if (!IsDisposed && !_exitRequested) _status.Text = "登录失败：" + ex.Message;
             }
             finally
             {
-                SetBusy(false);
+                if (!IsDisposed && !_exitRequested) SetBusy(false);
             }
         }
 
@@ -224,6 +292,7 @@ namespace Yunway.Client.Forms
         private void SetBusy(bool busy)
         {
             _ok.Enabled = _cancel.Enabled = !busy;
+            _password.Enabled = !busy;
             _ok.Text = busy ? "请稍候…" : (_mode == LoginMode.Unlock ? "解锁" : "登录");
             UseWaitCursor = busy;
         }

@@ -197,7 +197,7 @@ namespace Yunway.Check
 
             Console.WriteLine("[登录失效]");
             int fired = 0;
-            api.Unauthorized += (s, e) => fired++;
+            api.Unauthorized += (error, bearer) => fired++;
             Exec(gateBin, "user", "logout", "-username", user);
             ex = await Throws(() => api.GetServersAsync());
             Check(ex != null && ex.IsUnauthorized && fired == 1,

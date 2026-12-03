@@ -47,6 +47,7 @@ func startProxy(t *testing.T, c *core.Core) (*proxy.Server, string) {
 		AllowPlain:     c.Cfg.Proxy.AllowPlainRDP,
 		RequireNLA:     c.Cfg.Security.RequireNLA,
 		OnSessionStart: c.OnSessionStart, OnSessionEnd: c.OnSessionEnd,
+		CheckSession: c.CheckProxySession, SessionEpochs: c.ClientSessionEpochs,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

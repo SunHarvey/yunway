@@ -23,11 +23,13 @@ import (
 
 // Target 是令牌校验通过后的连接目标。
 type Target struct {
-	UserID     string
-	Username   string
-	ServerID   string
-	ServerName string
-	Address    string // Windows 地址（同一 VPC 用内网 IP，否则用公网 IP）
+	UserID        string
+	Username      string
+	ServerID      string
+	ServerName    string
+	Address       string // Windows 地址（同一 VPC 用内网 IP，否则用公网 IP）
+	ClientSession uint64
+	UserGen       uint32
 }
 
 // Authorizer 校验令牌并返回连接目标。
@@ -70,34 +72,47 @@ type Options struct {
 	OnSessionStart func(SessionInfo) error
 	OnSessionEnd   func(SessionRecord)
 	OnReject       func(clientIP, reason string)
+	CheckSession   func(SessionInfo) error
+	SessionEpochs  func() (map[string]uint64, error)
 }
 
 // SessionInfo 是在线会话的信息。
 type SessionInfo struct {
-	ID         string    `json:"id"`
-	UserID     string    `json:"user_id"`
-	Username   string    `json:"username"`
-	ServerID   string    `json:"server_id"`
-	ServerName string    `json:"server_name"`
-	ClientIP   string    `json:"client_ip"`
-	Target     string    `json:"target"`
-	Start      time.Time `json:"start"`
-	TLS        bool      `json:"tls"`
+	ID            string    `json:"id"`
+	UserID        string    `json:"user_id"`
+	Username      string    `json:"username"`
+	ServerID      string    `json:"server_id"`
+	ServerName    string    `json:"server_name"`
+	ClientIP      string    `json:"client_ip"`
+	Target        string    `json:"target"`
+	Start         time.Time `json:"start"`
+	TLS           bool      `json:"tls"`
+	ClientSession uint64    `json:"-"`
+	UserGen       uint32    `json:"-"`
 }
 
 type session struct {
-	info      SessionInfo
-	client    net.Conn
-	upstream  net.Conn
-	closeOnce sync.Once
-	reason    atomic.Value // string
+	info        SessionInfo
+	client      net.Conn
+	cancel      context.CancelFunc
+	transportMu sync.Mutex
+	upstream    net.Conn
+	closed      bool
+	closeOnce   sync.Once
+	reason      atomic.Value // string
 }
 
 func (s *session) close(reason string) {
 	s.closeOnce.Do(func() {
 		s.reason.Store(reason)
+		s.cancel()
+		s.transportMu.Lock()
+		s.closed = true
+		if s.upstream != nil {
+			s.upstream.Close()
+		}
 		s.client.Close()
-		s.upstream.Close()
+		s.transportMu.Unlock()
 	})
 }
 
@@ -110,7 +125,7 @@ type Server struct {
 	mu        sync.Mutex
 	sessions  map[string]*session
 	listeners []net.Listener
-	pending   map[net.Conn]struct{} // 已接受但还在握手阶段的连接
+	pending   map[net.Conn]*session // 未授权时为 nil；授权后可按客户端会话断开
 
 	wg       sync.WaitGroup // 所有连接
 	sessWG   sync.WaitGroup // 已建立的会话
@@ -133,7 +148,7 @@ func New(auth Authorizer, opts Options) *Server {
 		auth:     auth,
 		log:      opts.Logger,
 		sessions: make(map[string]*session),
-		pending:  make(map[net.Conn]struct{}),
+		pending:  make(map[net.Conn]*session),
 	}
 }
 
@@ -186,7 +201,7 @@ func (s *Server) handle(c net.Conn) {
 	ip := hostOf(c.RemoteAddr())
 
 	s.mu.Lock()
-	s.pending[c] = struct{}{}
+	s.pending[c] = nil
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -242,18 +257,48 @@ func (s *Server) handle(c net.Conn) {
 		s.reject(c, ip, "unauthorized", err)
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sess := &session{
+		info: SessionInfo{
+			ID: ids.New(), UserID: target.UserID, Username: target.Username,
+			ServerID: target.ServerID, ServerName: target.ServerName, ClientIP: ip,
+			Target: target.Address, TLS: secure, ClientSession: target.ClientSession, UserGen: target.UserGen,
+		},
+		client: c, cancel: cancel,
+	}
+	s.mu.Lock()
 	if s.shutting.Load() {
+		s.mu.Unlock()
 		s.reject(c, ip, "shutting_down", nil)
 		return
 	}
-
+	s.pending[c] = sess
+	s.mu.Unlock()
+	// A takeover between Authorize and publication might have missed this socket.
+	if s.opts.CheckSession != nil {
+		if err := s.opts.CheckSession(sess.info); err != nil {
+			s.reject(c, ip, "authorization_changed", err)
+			return
+		}
+	}
 	d := net.Dialer{Timeout: s.opts.DialTimeout, KeepAlive: 30 * time.Second}
-	up, err := d.Dial("tcp", target.Address)
+	up, err := d.DialContext(ctx, "tcp", target.Address)
 	if err != nil {
 		s.log.Warn("连接 Windows 失败", "server", target.ServerName, "address", target.Address, "err", err)
 		s.reject(c, ip, "dial_failed", err)
 		return
 	}
+	defer up.Close()
+	sess.transportMu.Lock()
+	if sess.closed {
+		sess.transportMu.Unlock()
+		return
+	}
+	sess.upstream = up
+	sess.transportMu.Unlock()
+	stopUpstream := context.AfterFunc(ctx, func() { up.Close() })
+	defer stopUpstream()
 	if _, err := up.Write(pkt); err != nil {
 		up.Close()
 		s.reject(c, ip, "upstream_write_failed", err)
@@ -294,30 +339,16 @@ func (s *Server) handle(c net.Conn) {
 			return
 		}
 	}
-	sess := &session{
-		info: SessionInfo{
-			ID:         ids.New(),
-			UserID:     target.UserID,
-			Username:   target.Username,
-			ServerID:   target.ServerID,
-			ServerName: target.ServerName,
-			ClientIP:   ip,
-			Target:     target.Address,
-			Start:      time.Now(),
-			TLS:        secure,
-		},
-		client:   client,
-		upstream: up,
-	}
 	s.mu.Lock()
 	delete(s.pending, c)
-	if s.shutting.Load() {
+	if s.shutting.Load() || ctx.Err() != nil {
 		// 在锁内再检查一次，保证 Shutdown 开始等待之后不会再有新会话加入。
 		s.mu.Unlock()
 		up.Close()
 		s.reject(c, ip, "shutting_down", nil)
 		return
 	}
+	sess.info.Start = time.Now()
 	s.sessions[sess.info.ID] = sess
 	s.sessWG.Add(1)
 	s.mu.Unlock()
@@ -423,6 +454,44 @@ func (s *Server) KillUser(userID, reason string) int {
 	return len(list)
 }
 
+func (s *Server) closeSuperseded(epochs map[string]uint64) {
+	s.mu.Lock()
+	var stale []*session
+	collect := func(ss *session) {
+		if ss != nil && ss.info.ClientSession != 0 && ss.info.ClientSession < epochs[ss.info.UserID] {
+			stale = append(stale, ss)
+		}
+	}
+	for _, ss := range s.sessions {
+		collect(ss)
+	}
+	for _, ss := range s.pending {
+		collect(ss)
+	}
+	s.mu.Unlock()
+	for _, ss := range stale {
+		ss.close("session_replaced")
+	}
+}
+
+func (s *Server) reconcileSuperseded() {
+	if s.opts.SessionEpochs == nil {
+		return
+	}
+	s.mu.Lock()
+	active := len(s.sessions) + len(s.pending)
+	s.mu.Unlock()
+	if active == 0 {
+		return
+	}
+	epochs, err := s.opts.SessionEpochs()
+	if err != nil {
+		s.log.Warn("核对客户端会话失败", "err", err)
+		return
+	}
+	s.closeSuperseded(epochs)
+}
+
 // Shutdown 停止接受新连接，并等待现有会话自然结束；ctx 到期后强制断开剩余会话。
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.shutting.Store(true)
@@ -431,8 +500,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		ln.Close()
 	}
 	// 还在握手阶段的连接直接关闭
-	for c := range s.pending {
-		c.Close()
+	for c, ss := range s.pending {
+		if ss != nil {
+			ss.close("shutdown")
+		} else {
+			c.Close()
+		}
 	}
 	n := len(s.sessions)
 	s.mu.Unlock()

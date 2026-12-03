@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,17 +24,22 @@ type OwnedSession struct {
 }
 
 type Peers struct {
-	dir      string
-	owner    string
-	ln       net.Listener
-	done     chan struct{}
-	shortDir string
+	dir           string
+	owner         string
+	ln            net.Listener
+	done          chan struct{}
+	shortDir      string
+	local         *Server
+	stopReconcile chan struct{}
+	reconciled    chan struct{}
 }
 
 type controlRequest struct {
 	Action string
 	ID     string
 	Reason string
+	UserID string
+	Epoch  uint64
 }
 type controlReply struct {
 	Sessions []SessionInfo
@@ -48,7 +54,8 @@ func OpenPeers(dataDir string, local *Server) (*Peers, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	p := &Peers{dir: dir, owner: ids.New() + ".sock", done: make(chan struct{})}
+	p := &Peers{dir: dir, owner: ids.New() + ".sock", done: make(chan struct{}), local: local,
+		stopReconcile: make(chan struct{}), reconciled: make(chan struct{})}
 	// sockaddr_un 限制路径长度。短别名仅用于本进程解析路径，套接字仍在共享目录里。
 	if len(filepath.Join(dir, "."+p.owner)) > 100 {
 		p.shortDir, err = os.MkdirTemp("/tmp", "yw-")
@@ -78,6 +85,19 @@ func OpenPeers(dataDir string, local *Server) (*Peers, error) {
 	}
 	p.ln = ln
 	go func() {
+		defer close(p.reconciled)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.stopReconcile:
+				return
+			case <-ticker.C:
+				local.reconcileSuperseded()
+			}
+		}
+	}()
+	go func() {
 		defer close(p.done)
 		for {
 			conn, err := ln.Accept()
@@ -103,6 +123,8 @@ func serveControl(conn net.Conn, local *Server) {
 		reply.Sessions = local.Sessions()
 	case "kill":
 		reply.Killed = local.Kill(req.ID, req.Reason)
+	case "supersede":
+		local.closeSuperseded(map[string]uint64{req.UserID: req.Epoch})
 	default:
 		return
 	}
@@ -110,6 +132,8 @@ func serveControl(conn net.Conn, local *Server) {
 }
 
 func (p *Peers) Close() {
+	close(p.stopReconcile)
+	<-p.reconciled
 	os.Remove(filepath.Join(p.dir, p.owner))
 	p.ln.Close()
 	<-p.done
@@ -178,4 +202,36 @@ func (p *Peers) Sessions() ([]OwnedSession, error) {
 func (p *Peers) Kill(s OwnedSession, reason string) (bool, error) {
 	reply, err := p.call(s.Owner, controlRequest{Action: "kill", ID: s.ID, Reason: reason})
 	return reply.Killed, err
+}
+
+// Supersede closes only older client epochs, even if notifications arrive out of order.
+func (p *Peers) Supersede(userID string, epoch uint64) error {
+	p.local.closeSuperseded(map[string]uint64{userID: epoch})
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return err
+	}
+	req := controlRequest{Action: "supersede", UserID: userID, Epoch: epoch}
+	var wg sync.WaitGroup
+	failures := make(chan error, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if name == p.owner || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".sock") {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.call(name, req); err != nil {
+				failures <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(failures)
+	var errs []error
+	for err := range failures {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

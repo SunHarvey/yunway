@@ -72,6 +72,8 @@ func Run(cfg *config.Config) error {
 		Logger:             log.With("component", "proxy"),
 		OnSessionStart:     c.OnSessionStart,
 		OnSessionEnd:       c.OnSessionEnd,
+		CheckSession:       c.CheckProxySession,
+		SessionEpochs:      c.ClientSessionEpochs,
 	})
 	c.Proxy, err = proxy.OpenPeers(cfg.DataDir, p)
 	if err != nil {

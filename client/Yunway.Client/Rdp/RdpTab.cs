@@ -59,6 +59,7 @@ namespace Yunway.Client.Rdp
         private Size _lastSessionSize;
 
         public event EventHandler StateChanged;
+        public event Action UnexpectedDisconnect;
 
         public RdpState State { get; private set; }
         public string StatusText { get; private set; }
@@ -150,6 +151,7 @@ namespace Yunway.Client.Rdp
             try
             {
                 var cred = await _sync.GetCredentialAsync(_server.Id, forceCredRefresh);
+                if (_disposed || _userDisconnect) return;
                 var conn = await _api.ConnectAsync(_server.Id);
                 if (_disposed || _userDisconnect) return;
                 CloseForwarder();
@@ -361,6 +363,7 @@ namespace Yunway.Client.Rdp
                     : "已断开。");
                 return;
             }
+            UnexpectedDisconnect?.Invoke();
             if (reason == DisconnectReasons.LogonFailure && !_credRetried)
             {
                 // 密码可能已在控制台修改（或自动改密），重新同步一次再试。

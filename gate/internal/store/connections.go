@@ -72,6 +72,33 @@ func (s *Store) CheckReconnect(user, server string, clock func() time.Time) erro
 	})
 }
 
+func (s *Store) CheckClientConnection(user, server string, session uint64, gen uint32, expiry time.Time, clock func() time.Time) error {
+	return s.connectionState(false, clock, func(state *connections, now time.Time) error {
+		if err := s.checkClientConnection(user, server, session, gen); err != nil {
+			return err
+		}
+		if !expiry.IsZero() && !now.Before(expiry) {
+			return ErrSessionExpired
+		}
+		return state.check(user, server, now)
+	})
+}
+
+// Called with the shared state lock held; issue and consume against one current view.
+func (s *Store) checkClientConnection(user, server string, session uint64, gen uint32) error {
+	st, err := s.ReadCurrent()
+	if err != nil {
+		return err
+	}
+	if err := CheckClientSession(st.UserByID(user), session, gen); err != nil {
+		return err
+	}
+	if !st.IsGranted(user, server) {
+		return ErrConnectionNotGranted
+	}
+	return nil
+}
+
 func (s *Store) BlockReconnect(user, server string, until time.Time, clock func() time.Time) error {
 	return s.connectionState(true, clock, func(state *connections, now time.Time) error {
 		key := user + "/" + server
@@ -86,8 +113,15 @@ var ErrConnectionExpired = errors.New("连接令牌已过期")
 
 var ErrAlreadyUsed = errors.New("连接令牌已使用")
 
-func (s *Store) ConsumeConnection(nonce, user, server string, expiry time.Time, clock func() time.Time) error {
+var ErrConnectionNotGranted = errors.New("没有这台服务器的权限")
+
+func (s *Store) ConsumeConnection(nonce, user, server string, session uint64, gen uint32, expiry time.Time, clock func() time.Time) error {
 	return s.connectionState(true, clock, func(state *connections, now time.Time) error {
+		if session != 0 {
+			if err := s.checkClientConnection(user, server, session, gen); err != nil {
+				return err
+			}
+		}
 		if !now.Before(expiry) {
 			return ErrConnectionExpired
 		}
