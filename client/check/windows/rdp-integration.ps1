@@ -143,6 +143,7 @@ $bin = Join-Path $Dir 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
 foreach ($f in 'Yunway.exe', 'AxInterop.MSTSCLib.dll', 'Interop.MSTSCLib.dll') { Copy-Item -Force (Join-Path $ClientBin $f) $bin }
 $testExe = Join-Path $bin 'rdp-integration.exe'
+Copy-Item -Force (Join-Path $ClientBin 'Yunway.exe.config') ($testExe + '.config')
 # 用客户端的程序清单（通用控件 6.0 等），和 Yunway.exe 的运行环境一致；UI 自动化用来关掉控件弹出的提示框
 $manifest = Join-Path $PSScriptRoot '..\..\Yunway.Client\app.manifest'
 $wpf = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'WPF'

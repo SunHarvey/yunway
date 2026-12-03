@@ -418,6 +418,7 @@ namespace Yunway.Client.Forms
                 if (t != cur && t.LastActive == DateTime.MaxValue) t.LastActive = DateTime.Now;
             }
             if (cur == null) return;
+            cur.ScheduleDisplayUpdate();
             cur.LastActive = DateTime.MaxValue; // 前台标签不算闲置
             if (cur.IdleDisconnected)
             {
@@ -475,6 +476,7 @@ namespace Yunway.Client.Forms
                 OnTabChanged(this, EventArgs.Empty);
                 if (_tabs.SelectedTab == _home) _workspace.FocusSearch();
             }
+            else CurrentTab()?.ScheduleDisplayUpdate();
         }
 
         // ---------------- 闲置：锁定和后台断开 ----------------
@@ -493,6 +495,7 @@ namespace Yunway.Client.Forms
                 QueueSessionCheck();
                 var cur = CurrentTab();
                 if (cur != null && cur.IdleDisconnected) { var _ = cur.ConnectAsync(); }
+                else cur?.ScheduleDisplayUpdate();
             }
         }
 

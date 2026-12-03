@@ -15,6 +15,7 @@ $private=[Reflection.BindingFlags]'Instance,NonPublic,DeclaredOnly'
 $tabs=$mainType.GetField('_tabs',$private).GetValue($form)
 $open=$mainType.GetMethod('OpenServerAsync',$private)
 $state=$a.GetType('Yunway.Client.Rdp.RdpState')
+$displayHost=New-Object Windows.Forms.Form
 try {
     $style=$mainType.GetProperty('CreateParams',$private).GetValue($form,$null).Style
     Assert (($style -band 0x00C00000) -eq 0 -and ($style -band 0x00040000) -ne 0) '主窗口应去掉独立标题栏并保留系统可调边框'
@@ -46,7 +47,20 @@ try {
     $mainType.GetMethod('ShowWorkspace',$private).Invoke($form,@())
     $mainType.GetMethod('ShowServerSession',$private).Invoke($form,@('b'))
     Assert ($tabs.SelectedTab -eq $pageB -and $tabs.TabCount -eq 3 -and $tabB.State -eq 'Connected') '跳转已连接会话误新建了标签'
-    $mainType.GetMethod('CloseTab',$private).Invoke($form,@($pageA))
+    # 单独显示工作区，可测真实的可见性和布局，同时避免 MainForm.OnShown 启动 Gate 同步。
+    $displayHost.Controls.Add($mainType.GetField('_shell',$private).GetValue($form))
+    $displayHost.Show()
+    $rdpType=$tabB.GetType()
+    $rdpType.GetField('_loginComplete',$private).SetValue($tabB,$true)
+    $timerB=$rdpType.GetField('_resizeTimer',$private).GetValue($tabB)
+    $close=$mainType.GetMethod('CloseTab',$private)
+    $timerB.Stop()
+    $close.Invoke($form,@($pageA))
     Assert ($tabA.IsDisposed -and !$tabB.IsDisposed -and $tabs.SelectedTab -eq $pageB) '关闭后台标签应只释放对应桌面'
+    Assert $timerB.Enabled '关闭后台 A 后，前台 B 应重新同步显示'
+    $open.Invoke($form,@($servers[0].PSObject.BaseObject)).GetAwaiter().GetResult()
+    Assert (!$timerB.Enabled) '隐藏的 B 应停止尺寸调整'
+    $close.Invoke($form,@($tabs.SelectedTab))
+    Assert ($tabs.SelectedTab -eq $pageB -and $timerB.Enabled) '关闭前台 A 后，应同步重新显示的 B'
     Write-Host 'MainForm：断开 A 留在首页且不影响 B，手动断开不自动重连，重新连接复用原标签。'
-} finally { $form.Dispose(); $api.Dispose() }
+} finally { $form.Dispose(); $displayHost.Dispose(); $api.Dispose() }

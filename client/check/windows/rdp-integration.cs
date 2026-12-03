@@ -4,7 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -14,6 +16,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 using System.Windows.Forms;
+using AxMSTSCLib;
 using Yunway.Client.Models;
 using Yunway.Client.Rdp;
 using Yunway.Client.Services;
@@ -134,6 +137,7 @@ internal static class RdpIntegration
         if (!await ConnectAndWait("登录 Windows 成功（密码由客户端自动填写）")) return false;
         _sessionId = WinSessionId();
         Info("Windows 会话: " + WinSession());
+        await VerifyRestoredViewport();
 
         _fingerprint = await AdminFingerprint();
         Check(_fingerprint != null, "Gate 记录了 Windows 远程桌面证书的公钥指纹 " + Short(_fingerprint));
@@ -146,6 +150,32 @@ internal static class RdpIntegration
               probe.Item2.Contains("一致"), "命令行 server probe 显示同样的指纹、NLA、和记录一致");
         if (probe.Item1 != 0) Info(probe.Item2);
         return await DisconnectAndWait();
+    }
+
+    private static async Task VerifyRestoredViewport()
+    {
+        var form = _tab.FindForm();
+        var original = form.ClientSize;
+        var rdp = _tab.Controls.OfType<AxMsRdpClient9NotSafeForScripting>().Single();
+        Size reported = Size.Empty;
+        IMsTscAxEvents_OnRemoteDesktopSizeChangeEventHandler changed =
+            (sender, e) => reported = new Size(e.width, e.height);
+        rdp.OnRemoteDesktopSizeChange += changed;
+        try
+        {
+            _tab.Visible = false;
+            form.ClientSize = new Size(original.Width - 96, original.Height - 72);
+            _tab.Visible = true;
+            var expected = new Size(_tab.ClientSize.Width & ~3, _tab.ClientSize.Height);
+            Check(await WaitFor(() => Task.FromResult(reported == expected), 10),
+                "恢复后台桌面后，Windows 实际报告 " + reported + "，期望 " + expected);
+            Check(LoggedIn && WinSessionId() == _sessionId, "调整显示后仍使用原 Windows 会话");
+        }
+        finally
+        {
+            rdp.OnRemoteDesktopSizeChange -= changed;
+            form.ClientSize = original;
+        }
     }
 
     private static async Task<bool> SecondConnect()

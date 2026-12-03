@@ -34,6 +34,11 @@ namespace MSTSCLib
         string ClearTextPassword { set; }          // 只写
     }
 
+    public interface IMsRdpExtendedSettings
+    {
+        void set_Property(string name, ref object value);
+    }
+
     public interface IMsRdpClientNonScriptable5 : IMsTscNonScriptable
     {
         new string ClearTextPassword { set; }
@@ -71,6 +76,12 @@ namespace AxMSTSCLib
         public IMsTscAxEvents_OnFatalErrorEvent(int errorCode) { this.errorCode = errorCode; }
     }
 
+    public class IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent : EventArgs
+    {
+        public int width;
+        public int height;
+    }
+
     public class IMsTscAxEvents_OnReceivedTSPublicKeyEvent
     {
         public string publicKey;
@@ -97,12 +108,16 @@ namespace AxMSTSCLib
 
         public virtual void Connect() { }
         public virtual void Disconnect() { }
+        public virtual void SyncSessionDisplaySettings() { }
         public virtual string GetErrorDescription(uint disconnectReason, uint extendedDisconnectReason) { return null; }
         public virtual void UpdateSessionDisplaySettings(uint ulDesktopWidth, uint ulDesktopHeight, uint ulPhysicalWidth,
             uint ulPhysicalHeight, uint ulOrientation, uint ulDesktopScaleFactor, uint ulDeviceScaleFactor) { }
 
         public event EventHandler OnConnected;
         public event EventHandler OnLoginComplete;
+        public event EventHandler OnEnterFullScreenMode;
+        public event EventHandler OnLeaveFullScreenMode;
+        public event EventHandler<IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent> OnRemoteDesktopSizeChange;
         public event IMsTscAxEvents_OnDisconnectedEventHandler OnDisconnected;
         public event IMsTscAxEvents_OnLogonErrorEventHandler OnLogonError;
         public event IMsTscAxEvents_OnFatalErrorEventHandler OnFatalError;
@@ -113,6 +128,9 @@ namespace AxMSTSCLib
         {
             if (OnConnected != null) OnConnected(this, EventArgs.Empty);
             if (OnLoginComplete != null) OnLoginComplete(this, EventArgs.Empty);
+            OnEnterFullScreenMode?.Invoke(this, EventArgs.Empty);
+            OnLeaveFullScreenMode?.Invoke(this, EventArgs.Empty);
+            OnRemoteDesktopSizeChange?.Invoke(this, new IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent());
             if (OnDisconnected != null) OnDisconnected(this, new IMsTscAxEvents_OnDisconnectedEvent(0));
             if (OnLogonError != null) OnLogonError(this, new IMsTscAxEvents_OnLogonErrorEvent(0));
             if (OnFatalError != null) OnFatalError(this, new IMsTscAxEvents_OnFatalErrorEvent(0));

@@ -10,6 +10,15 @@ $settings=$a.GetType('Yunway.Client.Services.AppSettings').GetMethod('Defaults')
 $tab=$t.GetConstructors()[0].Invoke([object[]]@($server,$null,$null,$settings))
 $binding=[Reflection.BindingFlags]'Instance,NonPublic,DeclaredOnly'
 try {
+    $tab.ClientSize = New-Object Drawing.Size(519,440)
+    $desktopSize = $t.GetMethod('DesktopSize',$binding)
+    $windowed = $desktopSize.Invoke($tab,@($false))
+    if ($windowed.Width -ne 516 -or $windowed.Height -ne 440) { throw '窄窗口错误地请求了整屏分辨率' }
+    $full = $desktopSize.Invoke($tab,@($true))
+    $screen = [Windows.Forms.Screen]::FromControl($tab).Bounds
+    if ($full.Width -ne ([Math]::Min(8192,$screen.Width) -band -4) -or $full.Height -ne [Math]::Min(8192,$screen.Height)) { throw '全屏尺寸与本地屏幕不符' }
+    $scale = $t.GetProperty('DesktopScale',$binding).GetValue($tab,$null)
+    if ($scale -ne [Math]::Max(100,[Math]::Min(500,[Math]::Round($tab.DeviceDpi*100/96)))) { throw '远端缩放与本地 DPI 不符' }
     $control=$t.GetField('_rdp',$binding).GetValue($tab)
     $state=$a.GetType('Yunway.Client.Rdp.RdpState')
     $t.GetMethod('SetState',$binding).Invoke($tab,@([Enum]::Parse($state,'Connecting'),'fixture'))
