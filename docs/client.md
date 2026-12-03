@@ -2,7 +2,7 @@
 
 Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使用 Windows 自带的远程桌面控件（mstscax.dll），显示效果和 mstsc 一致。
 
-[客户端设计预览](design/client.html)包含七个窗口和模拟会话，可下载后在浏览器中打开。
+当前 WinForms 客户端的界面实现和验收以[五张界面设计稿与交互说明](design/windows-client/README.md)为准。[早期交互预览](design/client.html)包含七个窗口和模拟会话，可下载后在浏览器中打开。
 
 ## 运行要求
 
