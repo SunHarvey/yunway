@@ -61,6 +61,8 @@ foreach ($spec in @(@('a','Alpha','QA',$true), @('b','Beta','QA',$false), @('c',
     $list.Add($s)
 }
 $form = New-Object Windows.Forms.Form
+$list[0].Host = '10.24.0.18'
+$list[1].Host = 'Win-01.example'
 $form.ClientSize = New-Object Drawing.Size(900, 560)
 $sidebar = New-Object Windows.Forms.Panel
 $sidebar.Dock = 'Left'; $sidebar.Width = 165
@@ -70,6 +72,13 @@ try {
     $w.SetServers($list, 'a')
     [WorkspaceFixture]::SubscribeConnect($w)
     $search = Find-Control $w '搜索服务器'
+    $search.Text = '24.0.18'
+    $row = (Find-Control $w 'Alpha').Parent
+    Assert (($row.Controls | Where-Object Text -like '地址 10.24.0.18*QA*') -and !(Find-Control $w 'Beta')) 'Configured private IP must be visible and searchable'
+    $search.Text = 'win-01.EXAMPLE'
+    Assert ((Find-Control $w 'Beta') -and !(Find-Control $w 'Alpha')) 'Configured hostname must be searchable'
+    $search.Text = 'Gamma'
+    Assert (((Find-Control $w 'Gamma').Parent.Controls | Where-Object Text -eq 'Ops')) 'An older Gate with no host should still show the group'
     $search.Text = 'Alpha'
     [WorkspaceFixture]::Key($search, [Windows.Forms.Keys]::Enter)
     # Also deliver KeyDown directly: the fixture's off-screen host may swallow Enter as a dialog key.

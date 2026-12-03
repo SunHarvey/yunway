@@ -96,6 +96,7 @@ namespace Yunway.Check
             // check.sh 的配置没有写 client.latest_version，Gate 返回空字符串，客户端不应提示更新。
             Check(sync.ClientVersion != null && !AppInfo.IsNewer(sync.ClientVersion.LatestVersion, "0.1.0"), "没有配置新版本时不提示更新");
             var srv = list[0];
+            Check(srv.Host == "127.0.0.1", "客户端收到 Gate 录入的 Windows 主机地址");
 
             var cred = await sync.GetCredentialAsync(srv.Id, false);
             Check(cred != null && !string.IsNullOrEmpty(cred.Username) && !string.IsNullOrEmpty(cred.Password) && cred.Version == srv.CredentialVersion,

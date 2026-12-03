@@ -306,7 +306,7 @@ namespace Yunway.Client.Forms
             foreach (var server in _servers)
             {
                 if (group != null && Group(server) != group) continue;
-                if (query.Length > 0 && !new[] { server.Name, Group(server), server.Description }.Any(
+                if (query.Length > 0 && !new[] { server.Name, server.Host, Group(server), server.Description }.Any(
                     value => value != null && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 var row = new ServerRow(this, server) { TabIndex = _rows.Count };
                 _rowsHost.Controls.Add(row);
@@ -364,7 +364,9 @@ namespace Yunway.Client.Forms
                 _name.FlatAppearance.BorderSize = 0;
                 _name.FlatAppearance.MouseOverBackColor = RowSoft;
                 _name.FlatAppearance.MouseDownBackColor = Ui.Hover;
-                _detail = new Label { Text = Group(server) + (string.IsNullOrWhiteSpace(server.Description) ? "" : "  ·  " + server.Description),
+                var details = new[] { string.IsNullOrWhiteSpace(server.Host) ? null : "地址 " + server.Host,
+                    Group(server), server.Description };
+                _detail = new Label { Text = string.Join("  ·  ", details.Where(value => !string.IsNullOrWhiteSpace(value))),
                     Font = Ui.Font, ForeColor = Ui.Muted, AutoEllipsis = true, UseMnemonic = false, BackColor = Color.Transparent,
                     TextAlign = ContentAlignment.MiddleLeft };
                 _status = new Label { AccessibleName = (server.Name ?? "") + " 状态", Font = Ui.Font, AutoEllipsis = true,

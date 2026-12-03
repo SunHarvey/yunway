@@ -13,7 +13,7 @@
 | POST | `/api/v1/session/reauth` | 使用已有 Bearer（允许自然过期）和与登录相同的 JSON 复验当前会话；不会接管其他会话 |
 | POST | `/api/v1/logout` | 退出（只记审计，客户端丢弃令牌即可） |
 | GET | `/api/v1/me` | 当前用户 |
-| GET | `/api/v1/servers` | 有权限的服务器：`{"servers":[{"id","name","group","description","has_credential","credential_version","credential_id"}],"client":{"latest_version","download_url"}}` |
+| GET | `/api/v1/servers` | 有权限的服务器：`{"servers":[{"id","name","host","group","description","has_credential","credential_version","credential_id"}],"client":{"latest_version","download_url"}}`。此处的 `host` 是后台录入的 Windows 服务器 IP 或主机名，不含 RDP 端口。 |
 | GET | `/api/v1/servers/{id}/credential` | Windows 账号：`{"credential_id","username","password","version"}`（每次调用写审计） |
 | POST | `/api/v1/servers/{id}/connect` | 领连接令牌：`{"host","port","token","expires_in","tls_sha256"}`。签发前 Gate 先核对 Windows 的身份（见下面"服务器身份"） |
 | GET | `/api/v1/version` | 客户端最新版本（不需要登录） |

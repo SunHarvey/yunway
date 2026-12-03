@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -221,6 +222,7 @@ func (a *API) version(w http.ResponseWriter, r *http.Request) {
 type serverItem struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
+	Host              string `json:"host"`
 	Group             string `json:"group"`
 	Description       string `json:"description"`
 	HasCredential     bool   `json:"has_credential"`
@@ -241,7 +243,11 @@ func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		Client:  versionResp{LatestVersion: a.c.Cfg.Client.LatestVersion, DownloadURL: a.c.Cfg.Client.DownloadURL},
 	}
 	for _, s := range st.GrantedServers(cu.user.ID) {
-		it := serverItem{ID: s.ID, Name: s.Name, Group: s.Group, Description: s.Description}
+		host, _, err := net.SplitHostPort(s.Address)
+		if err != nil {
+			host = s.Address
+		}
+		it := serverItem{ID: s.ID, Name: s.Name, Host: host, Group: s.Group, Description: s.Description}
 		if cr := st.CredentialFor(s.ID, cu.user.ID); cr != nil {
 			it.HasCredential, it.CredentialVersion, it.CredentialID = true, cr.Version, cr.ID
 		}

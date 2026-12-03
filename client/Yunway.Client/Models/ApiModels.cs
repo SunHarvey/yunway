@@ -49,6 +49,7 @@ namespace Yunway.Client.Models
     {
         [DataMember(Name = "id")] public string Id { get; set; }
         [DataMember(Name = "name")] public string Name { get; set; }
+        [DataMember(Name = "host")] public string Host { get; set; }
         [DataMember(Name = "group")] public string Group { get; set; }
         [DataMember(Name = "description")] public string Description { get; set; }
         [DataMember(Name = "has_credential")] public bool HasCredential { get; set; }

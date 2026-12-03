@@ -148,6 +148,34 @@ func TestClientFlow(t *testing.T) {
 	}
 }
 
+func TestServerListShowsConfiguredHost(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.c.CreateServer("ungranted", "", "10.24.0.99", ""); err != nil {
+		t.Fatal(err)
+	}
+	status, login := e.login("alice", "Alice-Pass-123", "")
+	if status != http.StatusOK {
+		t.Fatalf("login: %d", status)
+	}
+	token := login["access_token"].(string)
+	for _, tc := range []struct{ address, wantHost string }{
+		{"10.24.0.18", "10.24.0.18"},
+		{"[2001:db8::10]:3390", "2001:db8::10"},
+		{"Win-01.example:3391", "Win-01.example"},
+	} {
+		if err := e.c.UpdateServer(e.srv.ID, e.srv.Name, e.srv.Group, tc.address, ""); err != nil {
+			t.Fatal(err)
+		}
+		var list struct {
+			Servers []struct{ ID, Host string }
+		}
+		if st := e.do("GET", "/api/v1/servers", token, nil, &list); st != http.StatusOK ||
+			len(list.Servers) != 1 || list.Servers[0].ID != e.srv.ID || list.Servers[0].Host != tc.wantHost {
+			t.Fatalf("configured %q: status %d, servers %+v", tc.address, st, list.Servers)
+		}
+	}
+}
+
 func TestTOTPLogin(t *testing.T) {
 	e := newEnv(t)
 	sec, _, err := e.c.EnableTOTP(e.usr.ID)
