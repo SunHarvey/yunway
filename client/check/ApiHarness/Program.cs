@@ -145,6 +145,16 @@ namespace Yunway.Check
                             if (up != null) ws.Write(up, 0, up.Length);
                             var down = ReadExactly(cs, msg.Length);
                             Check(up != null && down != null && down.SequenceEqual(msg), "之后的数据双向转发正常");
+                            if (Environment.GetEnvironmentVariable("YUNWAY_CHECK_RTT") == "1")
+                            {
+                                using (var direct = new TcpClient())
+                                {
+                                    await direct.ConnectAsync(IPAddress.Loopback, winPort);
+                                    using (var peer = await listener.AcceptTcpClientAsync())
+                                        ReportLoopbackRtt("直连", direct, peer);
+                                }
+                                ReportLoopbackRtt("经本机转发和 Gate", c, w);
+                            }
                         }
                     }
                 }
@@ -249,6 +259,27 @@ namespace Yunway.Check
             ms.Write(routing, 0, routing.Length);
             ms.Write(neg, 0, neg.Length);
             return ms.ToArray();
+        }
+
+        private static void ReportLoopbackRtt(string path, TcpClient client, TcpClient peer)
+        {
+            client.NoDelay = peer.NoDelay = true;
+            client.ReceiveTimeout = peer.ReceiveTimeout = 3000;
+            var from = client.GetStream();
+            var to = peer.GetStream();
+            var times = new double[100];
+            var packet = new byte[32];
+            for (int i = -10; i < times.Length; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                from.Write(packet);
+                to.ReadExactly(packet);
+                to.Write(packet);
+                from.ReadExactly(packet);
+                if (i >= 0) times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            }
+            Array.Sort(times);
+            Console.WriteLine($"  本机 32 字节往返，{path}，100 次：P50 {times[49]:F3} ms，P95 {times[94]:F3} ms");
         }
 
         private static void Exec(string bin, params string[] args)

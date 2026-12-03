@@ -63,6 +63,7 @@ namespace Yunway.Client.Forms
 
         public MainForm(ApiClient api, AppSettings settings)
         {
+            SuspendLayout();
             _api = api;
             _settings = settings;
             _creds = new CredentialStore(api.BaseUrl, api.User.Id);
@@ -137,6 +138,20 @@ namespace Yunway.Client.Forms
             _idleTimer.Tick += OnIdleTick;
             _sessionTimer = new Timer { Interval = 30000 };
             _sessionTimer.Tick += (s, e) => { var _ = CheckSessionAsync(false); };
+            ResumeLayout(true);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            var screen = Screen.FromControl(this);
+            var work = screen.WorkingArea;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, work.Width), Math.Min(MinimumSize.Height, work.Height));
+            int width = Math.Min(Width, work.Width), height = Math.Min(Height, work.Height);
+            SetBounds(Math.Max(work.Left, Math.Min(Left, work.Right - width)),
+                Math.Max(work.Top, Math.Min(Top, work.Bottom - height)), width, height);
+            Log.Write("客户端显示 " + screen.Bounds.Width + "×" + screen.Bounds.Height + "，DPI " + DeviceDpi +
+                "，主窗口 " + Width + "×" + Height);
         }
 
         protected override async void OnShown(EventArgs e)

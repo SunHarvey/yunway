@@ -58,6 +58,9 @@ namespace Yunway.Client.Rdp
         private bool _autoReconnecting;   // 正处在网络中断后的自动重连过程中（直到重新登录成功或放弃）
         private bool _disposed;
         private Size _lastSessionSize;
+        private uint _lastDesktopScale;
+        private bool _lastFullScreen;
+        private DateTime _nextNetworkLog;
 
         public event EventHandler StateChanged;
         public event Action UnexpectedDisconnect;
@@ -107,6 +110,8 @@ namespace Yunway.Client.Rdp
 
             _resizeTimer = new Timer { Interval = 600 };
             _resizeTimer.Tick += (s, e) => { _resizeTimer.Stop(); ApplySessionSize(); };
+            DpiChangedAfterParent += (s, e) => ScheduleDisplayUpdate();
+            VisibleChanged += (s, e) => ScheduleDisplayUpdate();
 
             SetState(RdpState.Idle, _server.Name);
         }
@@ -125,6 +130,10 @@ namespace Yunway.Client.Rdp
             _rdp.OnDisconnected += Rdp_OnDisconnected;
             _rdp.OnLogonError += Rdp_OnLogonError;
             _rdp.OnFatalError += Rdp_OnFatalError;
+            _rdp.OnEnterFullScreenMode += Rdp_OnFullScreenChanged;
+            _rdp.OnLeaveFullScreenMode += Rdp_OnFullScreenChanged;
+            _rdp.OnNetworkStatusChanged += Rdp_OnNetworkStatusChanged;
+            _rdp.OnRemoteDesktopSizeChange += Rdp_OnDesktopSizeChanged;
         }
 
         private bool IsCurrentAttempt(long attempt) => !_disposed && !_userDisconnect && _attempt == attempt;
@@ -141,6 +150,10 @@ namespace Yunway.Client.Rdp
             control.OnDisconnected -= Rdp_OnDisconnected;
             control.OnLogonError -= Rdp_OnLogonError;
             control.OnFatalError -= Rdp_OnFatalError;
+            control.OnEnterFullScreenMode -= Rdp_OnFullScreenChanged;
+            control.OnLeaveFullScreenMode -= Rdp_OnFullScreenChanged;
+            control.OnNetworkStatusChanged -= Rdp_OnNetworkStatusChanged;
+            control.OnRemoteDesktopSizeChange -= Rdp_OnDesktopSizeChanged;
             try { if (control.Created && control.Connected != 0) control.Disconnect(); }
             catch (Exception ex) { Log.Write("断开控件失败: " + ex.Message); }
             try { control.Dispose(); }
@@ -250,10 +263,11 @@ namespace Yunway.Client.Rdp
             _rdp.UserName = user;
             _rdp.Domain = domain;
 
-            var size = DesktopSize();
+            var size = DesktopSize(false);
             _rdp.DesktopWidth = size.Width;
             _rdp.DesktopHeight = size.Height;
-            _lastSessionSize = size;
+            _lastSessionSize = Size.Empty; // 登录后仍需检查实际视口和显示比例。
+            _nextNetworkLog = DateTime.MinValue;
             _rdp.ColorDepth = 32;
             _rdp.ConnectingText = "正在连接 " + _server.Name + "…";
             _rdp.DisconnectedText = "已断开";
@@ -281,6 +295,22 @@ namespace Yunway.Client.Rdp
             adv.AuthenticationLevel = 0;
 
             var ocx = _rdp.GetOcx();
+            uint scale = DesktopScale;
+            var extended = ocx as IMsRdpExtendedSettings;
+            if (extended != null)
+            {
+                try
+                {
+                    object desktopScale = scale, deviceScale = DeviceScale(scale);
+                    extended.set_Property("DesktopScaleFactor", ref desktopScale);
+                    extended.set_Property("DeviceScaleFactor", ref deviceScale);
+                }
+                catch (System.Runtime.InteropServices.COMException ex)
+                {
+                    Log.Write("控件未接受初始缩放 " + scale + "%：" + ex.Message);
+                }
+            }
+            Log.Write("RDP 请求显示 " + size.Width + "×" + size.Height + "，缩放 " + scale + "%");
             ((IMsTscNonScriptable)ocx).ClearTextPassword = cred.Password;
             var ns = ocx as IMsRdpClientNonScriptable5;
             if (ns != null)
@@ -300,18 +330,16 @@ namespace Yunway.Client.Rdp
             if (f != null) f.Dispose();
         }
 
-        private Size DesktopSize()
+        private uint DesktopScale => (uint)Math.Max(100, Math.Min(500, (DeviceDpi * 100 + 48) / 96));
+
+        // RDP 的设备比例只接受 100、140、180，桌面比例则可精确表示 125%、150% 等。
+        private static uint DeviceScale(uint scale) => scale >= 180 ? 180u : scale >= 140 ? 140u : 100u;
+
+        private Size DesktopSize(bool fullScreen)
         {
-            int w = ClientSize.Width, h = ClientSize.Height;
-            if (w < 640 || h < 480)
-            {
-                var scr = Screen.FromControl(this).WorkingArea;
-                w = scr.Width;
-                h = scr.Height - 80;
-            }
-            w = Math.Max(640, Math.Min(8192, w)) & ~3; // 宽度取 4 的倍数，兼容旧版本服务器
-            h = Math.Max(480, Math.Min(8192, h));
-            return new Size(w, h);
+            var area = fullScreen ? Screen.FromControl(this).Bounds.Size : ClientSize;
+            return new Size(Math.Max(200, Math.Min(8192, area.Width)) & ~3,
+                Math.Max(200, Math.Min(8192, area.Height)));
         }
 
         // ---------------- 断开 ----------------
@@ -355,6 +383,23 @@ namespace Yunway.Client.Rdp
             if (!_loginComplete) SetState(RdpState.Connecting, "正在登录 " + _server.Name + "…");
         }
 
+        private void Rdp_OnFullScreenChanged(object sender, EventArgs e)
+        {
+            if (IsCurrentControl(sender)) ScheduleDisplayUpdate();
+        }
+
+        private void Rdp_OnNetworkStatusChanged(object sender, IMsTscAxEvents_OnNetworkStatusChangedEvent e)
+        {
+            if (!IsCurrentControl(sender) || e.rtt <= 0 || DateTime.UtcNow < _nextNetworkLog) return;
+            _nextNetworkLog = DateTime.UtcNow.AddSeconds(30);
+            Log.Write("RDP 网络 " + _server.Name + "，往返 " + e.rtt + " ms，质量等级 " + e.qualityLevel);
+        }
+
+        private void Rdp_OnDesktopSizeChanged(object sender, IMsTscAxEvents_OnRemoteDesktopSizeChangeEvent e)
+        {
+            if (IsCurrentControl(sender)) Log.Write("RDP 远端报告桌面 " + e.width + "×" + e.height);
+        }
+
         private void Rdp_OnLoginComplete(object sender, EventArgs e)
         {
             if (!IsCurrentControl(sender)) return;
@@ -365,8 +410,7 @@ namespace Yunway.Client.Rdp
             Log.Write("已登录 " + _server.Name);
             SetState(RdpState.Connected, _server.Name);
             // 连接时窗口大小可能已经变了，补一次分辨率调整。
-            _resizeTimer.Stop();
-            _resizeTimer.Start();
+            ScheduleDisplayUpdate();
         }
 
         private void Rdp_OnLogonError(object sender, IMsTscAxEvents_OnLogonErrorEvent e)
@@ -485,25 +529,35 @@ namespace Yunway.Client.Rdp
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (_resizeTimer != null && State == RdpState.Connected)
-            {
-                _resizeTimer.Stop();
-                _resizeTimer.Start();
-            }
+            ScheduleDisplayUpdate();
+        }
+
+        private void ScheduleDisplayUpdate()
+        {
+            if (_resizeTimer == null || _disposed || !_loginComplete) return;
+            _resizeTimer.Stop();
+            if (Visible && FindForm()?.WindowState != FormWindowState.Minimized) _resizeTimer.Start();
         }
 
         /// <summary>窗口大小变化后，让远程会话调整到新的分辨率（需要 Windows Server 2012 R2 / Windows 8.1 及以上）。</summary>
         private void ApplySessionSize()
         {
-            if (!_loginComplete || !RdpConnected) return;
+            if (!_loginComplete || !Visible || FindForm()?.WindowState == FormWindowState.Minimized || !RdpConnected) return;
             try
             {
-                if (_rdp.FullScreen) return;
-                var size = DesktopSize();
-                if (size == _lastSessionSize) return;
-                _rdp.UpdateSessionDisplaySettings((uint)size.Width, (uint)size.Height,
-                    (uint)size.Width, (uint)size.Height, 0, 100, 100);
+                bool fullScreen = _rdp.FullScreen;
+                var size = DesktopSize(fullScreen);
+                uint scale = DesktopScale;
+                if (size == _lastSessionSize && scale == _lastDesktopScale && fullScreen == _lastFullScreen) return;
+                if (fullScreen) _rdp.SyncSessionDisplaySettings();
+                else
+                    // 物理尺寸单位是毫米。嵌入式视口没有独立的物理显示器，按协议发送未知值。
+                    _rdp.UpdateSessionDisplaySettings((uint)size.Width, (uint)size.Height, 0, 0, 0, scale, DeviceScale(scale));
                 _lastSessionSize = size;
+                _lastDesktopScale = scale;
+                _lastFullScreen = fullScreen;
+                Log.Write("RDP 显示更新 " + (fullScreen ? "全屏 " : "窗口 ") +
+                    size.Width + "×" + size.Height + "，本地缩放 " + scale + "%");
             }
             catch (Exception ex)
             {

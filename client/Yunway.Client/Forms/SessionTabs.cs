@@ -32,6 +32,13 @@ namespace Yunway.Client.Forms
             ItemSize = new Size(Pixels(176, DeviceDpi), Pixels(38, DeviceDpi));
         }
 
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            SetHeaderSize();
+            Parent?.PerformLayout();
+        }
+
         private static int Pixels(int value, int dpi) { return (value * dpi + 48) / 96; }
 
         public static Rectangle CloseBoundsFor(Rectangle bounds, int dpi)

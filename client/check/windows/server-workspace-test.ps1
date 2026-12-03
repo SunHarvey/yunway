@@ -87,6 +87,9 @@ try {
     $noCredential = Find-Control $w '连接 Beta'
     $betaDisconnect = Find-Control $w '断开 Beta'
     $status = Find-Control $w 'Alpha 状态'
+    $detail = $alpha.Parent.Controls | Where-Object { $_ -is [Windows.Forms.Label] -and $_ -ne $status }
+    Assert ($alpha.Height -ge $alpha.GetPreferredSize([Drawing.Size]::Empty).Height -and $alpha.Top -ge 0) 'Server name is clipped'
+    Assert ($detail.Height -ge $detail.GetPreferredSize([Drawing.Size]::Empty).Height -and $detail.Top -ge $alpha.Bottom -and $detail.Bottom -le $alpha.Parent.Height) 'Group text overlaps the name or extends below the server row'
     Assert ($connect -is [Windows.Forms.Button] -and $connect.CanFocus -and $connect.TabStop -and $connect.Enabled) 'Connect is not a real enabled keyboard-focusable button'
     Assert ($disconnect -is [Windows.Forms.Button] -and !$disconnect.Enabled -and $disconnect.Left -gt $connect.Left) 'Missing a distinct, aligned Disconnect button'
     Assert ($betaDisconnect -is [Windows.Forms.Button] -and !$betaDisconnect.Enabled -and $betaDisconnect.Left -eq $disconnect.Left) 'Disconnect columns differ across rows'

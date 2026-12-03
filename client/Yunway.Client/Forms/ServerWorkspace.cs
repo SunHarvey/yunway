@@ -109,7 +109,12 @@ namespace Yunway.Client.Forms
             _list = new Panel { Dock = DockStyle.Fill, AutoScroll = true, AccessibleName = "已授权设备" };
             _rowsHost = new Panel { Dock = DockStyle.Top, Height = 0 };
             _list.Controls.Add(_rowsHost);
-            _list.DpiChangedAfterParent += (s,e) => ResizeRows();
+            _list.VisibleChanged += (s,e) => { if (_list.Visible) ResizeRows(); };
+            _list.DpiChangedAfterParent += (s,e) =>
+            {
+                // 等动态创建的行和文字控件都切换到新显示器的 DPI 后再量行高。
+                if (_list.IsHandleCreated) _list.BeginInvoke(new Action(() => { if (!IsDisposed) ResizeRows(); }));
+            };
             _empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Ui.Muted,
                 AccessibleName = "服务器列表空状态" };
             listBody.Controls.Add(_empty);
@@ -324,10 +329,14 @@ namespace Yunway.Client.Forms
 
         private void ResizeRows()
         {
-            int height = Pixels(_list, 54);
-            for (int i = 0; i < _rows.Count; i++)
-                _rows[i].SetBounds(0, i * height, _rowsHost.ClientSize.Width, height);
-            _rowsHost.Height = height * _rows.Count;
+            int top = 0;
+            foreach (var row in _rows)
+            {
+                int height = row.RequiredHeight;
+                row.SetBounds(0, top, _rowsHost.ClientSize.Width, height);
+                top += height;
+            }
+            _rowsHost.Height = top;
         }
 
         public void FocusSearch() { _search.Focus(); }
@@ -443,19 +452,27 @@ namespace Yunway.Client.Forms
 
             public void FocusName() { _name.Focus(); }
 
+            private int NameHeight => _name.GetPreferredSize(Size.Empty).Height;
+            private int DetailHeight => _detail.GetPreferredSize(Size.Empty).Height;
+            private int ActionHeight => Math.Max(Pixels(this, 32), _disconnect.GetPreferredSize(Size.Empty).Height);
+            public int RequiredHeight => Math.Max(Pixels(this, 54),
+                Math.Max(NameHeight + Pixels(this, 2) + DetailHeight, ActionHeight) + Pixels(this, 8));
+
             protected override void OnLayout(LayoutEventArgs e)
             {
                 base.OnLayout(e);
                 if (_disconnect == null) return;
                 int left = Pixels(this, 47);
                 int right = Math.Max(left, Width - Pixels(this, 6));
-                int actionWidth = Pixels(this, 82), actionHeight = Pixels(this, 32);
+                int actionWidth = Pixels(this, 82), actionHeight = ActionHeight;
                 int connectLeft = Math.Max(left, right - 2 * actionWidth - Pixels(this, 8));
                 int statusLeft = Math.Max(left, connectLeft - Pixels(this, 125));
                 int nameWidth = Math.Max(0, statusLeft - left - Pixels(this, 8));
                 int middle = Height / 2;
-                _name.SetBounds(left - Pixels(this, 2), middle - Pixels(this, 22), nameWidth, Pixels(this, 23));
-                _detail.SetBounds(left, middle + Pixels(this, 1), nameWidth, Pixels(this, 18));
+                int nameHeight = NameHeight, detailHeight = DetailHeight, gap = Pixels(this, 2);
+                int top = (Height - nameHeight - gap - detailHeight) / 2;
+                _name.SetBounds(left - Pixels(this, 2), top, nameWidth, nameHeight);
+                _detail.SetBounds(left, top + nameHeight + gap, nameWidth, detailHeight);
                 _status.SetBounds(statusLeft, 0, Math.Max(0, connectLeft - statusLeft - Pixels(this, 8)), Height);
                 _connect.SetBounds(connectLeft, middle - actionHeight / 2, actionWidth, actionHeight);
                 _disconnect.SetBounds(Math.Max(left, right - actionWidth), middle - actionHeight / 2, actionWidth, actionHeight);
