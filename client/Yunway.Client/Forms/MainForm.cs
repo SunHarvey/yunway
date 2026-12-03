@@ -38,7 +38,6 @@ namespace Yunway.Client.Forms
         private readonly Timer _idleTimer;
         private readonly Timer _sessionTimer;
         private LoginForm _authForm;
-        private ServerPicker _picker;
         private bool _checkingSession, _repeatSessionCheck, _sessionReplaced, _closing;
         internal string LoginNotice { get; private set; }
         internal const string ReplacedNotice = "此账号已在其他客户端登录，当前连接已断开";
@@ -85,6 +84,8 @@ namespace Yunway.Client.Forms
             _rail.Navigate += Navigate;
             _workspace = new ServerWorkspace(_rail.Groups);
             _workspace.Connect += async server => await OpenServerAsync(server);
+            _workspace.Disconnect += DisconnectServer;
+            _workspace.ShowSession += ShowServerSession;
             _workspace.RefreshRequested += async () => await RefreshServersAsync(true);
             _home = new TabPage("服务器");
             _home.Controls.Add(_workspace);
@@ -175,44 +176,10 @@ namespace Yunway.Client.Forms
             switch (page)
             {
                 case Destination.Home: ShowWorkspace(); break;
-                case Destination.Connect:
-                    await PickServerAsync();
-                    break;
                 case Destination.Settings: ShowSecondary(new SettingsView(_settings, ReturnToTabs), page); break;
                 case Destination.Lock: await LockAsync(); break;
                 case Destination.About: ShowSecondary(CreateAboutView(), page); break;
             }
-        }
-
-        private async Task PickServerAsync()
-        {
-            if (_picker != null || _closing || _sessionReplaced) return;
-            using (var picker = new ServerPicker(_workspace.Servers, GetPickerState))
-            {
-                _picker = picker;
-                try
-                {
-                    if (picker.ShowDialog(this) != DialogResult.OK || _closing || _sessionReplaced || _locked || _reloginShowing) return;
-                    var server = picker.SelectedServer;
-                    if (server == null) return;
-                    if (_secondary != null) ReturnToTabs();
-                    await OpenServerAsync(server);
-                }
-                finally
-                {
-                    _picker = null;
-                    if (!_closing && !_locked && !_reloginShowing) CurrentTab()?.FocusSession();
-                }
-            }
-        }
-
-        private PickerSessionState GetPickerState(string id)
-        {
-            var tab = _tabs.TabPages.Cast<TabPage>().Select(TabOf).FirstOrDefault(t => t != null && t.Server.Id == id);
-            if (tab == null) return PickerSessionState.New;
-            if (tab.State == RdpState.Connected) return PickerSessionState.Connected;
-            if (tab.State == RdpState.Connecting) return PickerSessionState.Connecting;
-            return PickerSessionState.Disconnected;
         }
 
         private void UpdateGroupVisibility()
@@ -318,33 +285,44 @@ namespace Yunway.Client.Forms
             return TabOf(_tabMenu.Tag as TabPage);
         }
 
+        private TabPage FindServerTab(string serverId)
+        {
+            return _tabs.TabPages.Cast<TabPage>().FirstOrDefault(page => TabOf(page)?.Server.Id == serverId);
+        }
+
+        private bool CanUseWorkspace => !_closing && !_sessionReplaced && !_locked && !_reloginShowing;
+
+        private void DisconnectServer(string serverId)
+        {
+            if (!CanUseWorkspace) return;
+            TabOf(FindServerTab(serverId))?.Disconnect(false);
+        }
+
+        private void ShowServerSession(string serverId)
+        {
+            if (!CanUseWorkspace) return;
+            var page = FindServerTab(serverId);
+            if (TabOf(page)?.State != RdpState.Connected) return;
+            _tabs.SelectedTab = page;
+            CurrentTab()?.FocusSession();
+        }
+
         private async Task OpenServerAsync(ServerItem srv)
         {
-            if (_closing || _sessionReplaced || _locked || _reloginShowing) return;
-            foreach (TabPage p in _tabs.TabPages)
+            if (!CanUseWorkspace || !srv.HasCredential) return;
+            var page = FindServerTab(srv.Id);
+            var tab = TabOf(page);
+            if (tab == null)
             {
-                var t = TabOf(p);
-                if (t != null && t.Server.Id == srv.Id)
-                {
-                    _tabs.SelectedTab = p;
-                    if (t.State != RdpState.Connected && t.State != RdpState.Connecting) await t.ConnectAsync();
-                    return;
-                }
+                page = new TabPage(srv.Name) { ToolTipText = srv.Description ?? "" };
+                tab = new RdpTab(srv, _api, _sync, _settings);
+                tab.StateChanged += (s, e) => UpdateTabTitle(page, tab);
+                tab.UnexpectedDisconnect += () => QueueSessionCheck();
+                page.Controls.Add(tab);
+                _tabs.TabPages.Add(page);
             }
-            if (!srv.HasCredential)
-            {
-                Ui.Error(this, "服务器 " + srv.Name + " 还没有配置 Windows 账号，请联系管理员。");
-                return;
-            }
-            var page = new TabPage(srv.Name) { ToolTipText = srv.Description ?? "" };
-            var tab = new RdpTab(srv, _api, _sync, _settings);
-            tab.StateChanged += (s, e) => UpdateTabTitle(page, tab);
-            tab.UnexpectedDisconnect += () => QueueSessionCheck();
-            page.Controls.Add(tab);
-            _tabs.TabPages.Add(page);
             _tabs.SelectedTab = page;
-            await Task.Yield(); // 让标签页先完成布局，远程桌面控件才能按实际大小创建
-            await tab.ConnectAsync();
+            if (tab.State != RdpState.Connected && tab.State != RdpState.Connecting) await tab.ConnectAsync();
         }
 
         private void UpdateTabTitle(TabPage page, RdpTab tab)
@@ -358,6 +336,9 @@ namespace Yunway.Client.Forms
                 default: prefix = "○ "; break;
             }
             page.Text = prefix + tab.Server.Name;
+            _workspace.SetSessionState(tab.Server.Id, tab.State);
+            if (tab.State == RdpState.Connected && tab == CurrentTab() && CanUseWorkspace && WindowState != FormWindowState.Minimized)
+                tab.FocusSession();
             if (tab.State == RdpState.Connected && (_settings.RecentOwner != _recentOwner || _settings.RecentServer != tab.Server.Id))
             {
                 _settings.RecentOwner = _recentOwner;
@@ -373,7 +354,7 @@ namespace Yunway.Client.Forms
             if (_secondary == null)
             {
                 UpdateGroupVisibility();
-                _rail.SelectPage(_tabs.SelectedTab == _home ? Destination.Home : Destination.Connect);
+                _rail.SelectPage(_tabs.SelectedTab == _home ? Destination.Home : (Destination?)null);
             }
             var cur = CurrentTab();
             foreach (TabPage p in _tabs.TabPages)
@@ -431,6 +412,7 @@ namespace Yunway.Client.Forms
             {
                 _tabs.TabPages.Remove(page);
                 page.Dispose(); // RdpTab.Dispose 只 Disconnect，不注销 Windows 会话。
+                if (t != null) _workspace.SetSessionState(t.Server.Id, null);
                 if (next != null && _tabs.SelectedTab != next) _tabs.SelectedTab = next;
             }
             finally { _removingTab = false; }
@@ -494,7 +476,6 @@ namespace Yunway.Client.Forms
             _locked = mode == LoginMode.Unlock;
             _reloginShowing = mode == LoginMode.Relogin;
             _shell.Visible = false;
-            _picker?.Close();
             try
             {
                 foreach (TabPage page in _tabs.TabPages)
@@ -597,7 +578,6 @@ namespace Yunway.Client.Forms
                 _forceClose = true;
                 _shell.Visible = false;
                 _authForm?.CloseForSessionReplacement();
-                _picker?.Close();
                 _creds.Revoke();
                 // 销毁 RDP 控件及重连计时，不能用旧凭证发注销请求影响接管者。
                 Close();

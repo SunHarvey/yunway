@@ -42,7 +42,7 @@ namespace Yunway.Client.Rdp
         private readonly SyncService _sync;
         private readonly AppSettings _settings;
 
-        private readonly AxMsRdpClient9NotSafeForScripting _rdp;
+        private AxMsRdpClient9NotSafeForScripting _rdp;
         private readonly Panel _overlay;
         private readonly Label _statusLabel;
         private readonly Button _connectButton;
@@ -53,6 +53,7 @@ namespace Yunway.Client.Rdp
         private bool _loginComplete;      // 本次连接已经登录成功
         private bool _credRetried;        // 本次连接已因密码错误重新同步过一次
         private bool _connectInFlight;
+        private long _attempt;
         private int _reconnectAttempts;
         private bool _autoReconnecting;   // 正处在网络中断后的自动重连过程中（直到重新登录成功或放弃）
         private bool _disposed;
@@ -81,18 +82,7 @@ namespace Yunway.Client.Rdp
             Dock = DockStyle.Fill;
             BackColor = Color.FromArgb(32, 33, 36);
 
-            _rdp = new AxMsRdpClient9NotSafeForScripting();
-            ((ISupportInitialize)_rdp).BeginInit();
-            _rdp.Dock = DockStyle.Fill;
-            _rdp.Enabled = true;
-            Controls.Add(_rdp);
-            ((ISupportInitialize)_rdp).EndInit();
-
-            _rdp.OnConnected += Rdp_OnConnected;
-            _rdp.OnLoginComplete += Rdp_OnLoginComplete;
-            _rdp.OnDisconnected += Rdp_OnDisconnected;
-            _rdp.OnLogonError += Rdp_OnLogonError;
-            _rdp.OnFatalError += Rdp_OnFatalError;
+            CreateRdpControl();
 
             // 没有连上时显示在远程桌面上方的状态面板
             _overlay = new Panel { Dock = DockStyle.Fill, BackColor = Ui.Ice, Padding = new Padding(22) };
@@ -121,20 +111,59 @@ namespace Yunway.Client.Rdp
             SetState(RdpState.Idle, _server.Name);
         }
 
+        private void CreateRdpControl()
+        {
+            _rdp = new AxMsRdpClient9NotSafeForScripting();
+            ((ISupportInitialize)_rdp).BeginInit();
+            _rdp.Dock = DockStyle.Fill;
+            _rdp.Enabled = true;
+            Controls.Add(_rdp);
+            ((ISupportInitialize)_rdp).EndInit();
+
+            _rdp.OnConnected += Rdp_OnConnected;
+            _rdp.OnLoginComplete += Rdp_OnLoginComplete;
+            _rdp.OnDisconnected += Rdp_OnDisconnected;
+            _rdp.OnLogonError += Rdp_OnLogonError;
+            _rdp.OnFatalError += Rdp_OnFatalError;
+        }
+
+        private bool IsCurrentAttempt(long attempt) => !_disposed && !_userDisconnect && _attempt == attempt;
+
+        private bool IsCurrentControl(object sender) => !_disposed && !_userDisconnect && ReferenceEquals(sender, _rdp);
+
+        private void ReleaseRdpControl()
+        {
+            var control = _rdp;
+            _rdp = null;
+            if (control == null) return;
+            control.OnConnected -= Rdp_OnConnected;
+            control.OnLoginComplete -= Rdp_OnLoginComplete;
+            control.OnDisconnected -= Rdp_OnDisconnected;
+            control.OnLogonError -= Rdp_OnLogonError;
+            control.OnFatalError -= Rdp_OnFatalError;
+            try { if (control.Created && control.Connected != 0) control.Disconnect(); }
+            catch (Exception ex) { Log.Write("断开控件失败: " + ex.Message); }
+            try { control.Dispose(); }
+            catch (Exception ex) { Log.Write("释放控件失败: " + ex.Message); }
+        }
+
         private bool RdpConnected
         {
             get
             {
-                try { return _rdp.Created && _rdp.Connected != 0; }
+                try { return _rdp != null && _rdp.Created && _rdp.Connected != 0; }
                 catch (Exception) { return false; }
             }
         }
 
         // ---------------- 连接 ----------------
 
-        /// <summary>用户发起的连接（双击服务器、点击"连接"、切回闲置断开的标签）。</summary>
+        /// <summary>发起连接，或恢复因后台闲置而断开的标签。</summary>
         public Task ConnectAsync()
         {
+            if (_disposed || _connectInFlight || RdpConnected || State == RdpState.Connecting) return Task.CompletedTask;
+            _attempt++;
+            _userDisconnect = false;
             _reconnectAttempts = 0;
             _autoReconnecting = false;
             _credRetried = false;
@@ -143,21 +172,21 @@ namespace Yunway.Client.Rdp
 
         private async Task DoConnectAsync(bool forceCredRefresh)
         {
-            if (_disposed || _connectInFlight || RdpConnected) return;
+            if (_disposed || _userDisconnect || _connectInFlight || RdpConnected) return;
+            var attempt = _attempt;
             _connectInFlight = true;
-            _userDisconnect = false;
             IdleDisconnected = false;
             SetState(RdpState.Connecting, "正在获取连接授权…");
             try
             {
                 var cred = await _sync.GetCredentialAsync(_server.Id, forceCredRefresh);
-                if (_disposed || _userDisconnect) return;
+                if (!IsCurrentAttempt(attempt)) return;
                 var conn = await _api.ConnectAsync(_server.Id);
-                if (_disposed || _userDisconnect) return;
+                if (!IsCurrentAttempt(attempt)) return;
                 CloseForwarder();
                 SetState(RdpState.Connecting, "正在和 Gate 建立加密连接…");
                 var fwd = await TlsForwarder.StartAsync(conn.Host, conn.Port, conn.TlsSha256, ForwarderTimeoutMs);
-                if (_disposed || _userDisconnect)
+                if (!IsCurrentAttempt(attempt))
                 {
                     fwd.Dispose();
                     return;
@@ -171,6 +200,7 @@ namespace Yunway.Client.Rdp
             }
             catch (TlsForwarderException ex)
             {
+                if (!IsCurrentAttempt(attempt)) return;
                 Log.Write("连接 " + _server.Name + " 失败（加密通道）: " + ex.Message + (ex.InnerException == null ? "" : " / " + ex.InnerException.Message));
                 if (ex.NetworkError && _autoReconnecting && ScheduleReconnect())
                     return;
@@ -179,6 +209,7 @@ namespace Yunway.Client.Rdp
             }
             catch (ApiException ex)
             {
+                if (!IsCurrentAttempt(attempt)) return;
                 Log.Write("连接 " + _server.Name + " 失败: " + ex.Code + " " + ex.Message);
                 // 自动重连时 Gate 暂时连不上（网络还没恢复、Gate 正在重启），继续按退避时间重试。
                 if (_autoReconnecting && (ex.StatusCode == 0 || ex.StatusCode >= 500) && ScheduleReconnect())
@@ -197,17 +228,19 @@ namespace Yunway.Client.Rdp
             }
             catch (Exception ex)
             {
+                if (!IsCurrentAttempt(attempt)) return;
                 Log.Write("连接 " + _server.Name + " 异常: " + ex);
                 SetState(RdpState.Error, "连接失败：" + ex.Message);
             }
             finally
             {
-                _connectInFlight = false;
+                if (_attempt == attempt) _connectInFlight = false;
             }
         }
 
         private void Configure(StoredCredential cred, ConnectResponse conn, int localPort)
         {
+            if (_rdp == null) CreateRdpControl();
             if (!_rdp.Created) _rdp.CreateControl();
 
             // 控件连本机转发端口，转发程序用 TLS 连 Gate（conn.Host:conn.Port）。
@@ -236,7 +269,7 @@ namespace Yunway.Client.Rdp
             adv.SmartSizing = false;
             adv.Compress = 1;
             adv.EnableWindowsKey = 1;
-            adv.GrabFocusOnConnect = true;
+            adv.GrabFocusOnConnect = false;
             adv.PerformanceFlags = _settings.ReduceVisualEffects
                 ? PerfDisableWallpaper | PerfDisableFullWindowDrag | PerfDisableMenuAnimations | PerfEnableFontSmoothing
                 : PerfEnableFontSmoothing | PerfEnableDesktopComposition;
@@ -286,17 +319,17 @@ namespace Yunway.Client.Rdp
         /// <summary>主动断开。idle 为 true 表示后台闲置自动断开，切回来时会自动重连。</summary>
         public void Disconnect(bool idle)
         {
+            _attempt++;
             _userDisconnect = true;
+            _connectInFlight = false;
+            _autoReconnecting = false;
+            _loginComplete = false;
             IdleDisconnected = idle;
-            if (RdpConnected)
-            {
-                try { _rdp.Disconnect(); }
-                catch (Exception ex) { Log.Write("断开失败: " + ex.Message); }
-            }
-            else
-            {
-                SetState(RdpState.Disconnected, idle ? "闲置时已自动断开，点击\"连接\"即可回到原来的桌面。" : "已断开。");
-            }
+            _resizeTimer.Stop();
+            // 丢弃本次 ActiveX 和转发连接，旧控件的回调不能影响复用标签上的下一次连接。
+            CloseForwarder();
+            ReleaseRdpControl();
+            SetState(RdpState.Disconnected, idle ? "闲置时已自动断开，点击\"连接\"即可回到原来的桌面。" : "已断开。");
         }
 
         public void ToggleFullScreen()
@@ -318,11 +351,13 @@ namespace Yunway.Client.Rdp
 
         private void Rdp_OnConnected(object sender, EventArgs e)
         {
-            SetState(RdpState.Connected, "正在登录 " + _server.Name + "…");
+            if (!IsCurrentControl(sender)) return;
+            if (!_loginComplete) SetState(RdpState.Connecting, "正在登录 " + _server.Name + "…");
         }
 
         private void Rdp_OnLoginComplete(object sender, EventArgs e)
         {
+            if (!IsCurrentControl(sender)) return;
             _loginComplete = true;
             _reconnectAttempts = 0;
             _autoReconnecting = false;
@@ -336,17 +371,20 @@ namespace Yunway.Client.Rdp
 
         private void Rdp_OnLogonError(object sender, IMsTscAxEvents_OnLogonErrorEvent e)
         {
+            if (!IsCurrentControl(sender)) return;
             Log.Write(_server.Name + " 登录错误 " + e.lError);
         }
 
         private void Rdp_OnFatalError(object sender, IMsTscAxEvents_OnFatalErrorEvent e)
         {
+            if (!IsCurrentControl(sender)) return;
             Log.Write(_server.Name + " 控件严重错误 " + e.errorCode);
             SetState(RdpState.Error, "远程桌面控件发生错误（代码 " + e.errorCode + "），请关闭标签后重试。");
         }
 
         private void Rdp_OnDisconnected(object sender, IMsTscAxEvents_OnDisconnectedEvent e)
         {
+            if (!IsCurrentControl(sender)) return;
             int reason = e.discReason;
             bool wasLoggedIn = _loginComplete;
             _loginComplete = false;
@@ -354,15 +392,6 @@ namespace Yunway.Client.Rdp
             CloseForwarder();
             Log.Write(_server.Name + " 断开，原因 " + reason + (wasLoggedIn ? "（已登录）" : "（未登录）") +
                 (gateError == null ? "" : "，加密通道：" + gateError));
-            if (_disposed) return;
-
-            if (_userDisconnect)
-            {
-                SetState(RdpState.Disconnected, IdleDisconnected
-                    ? "闲置时已自动断开，点击\"连接\"即可回到原来的桌面。"
-                    : "已断开。");
-                return;
-            }
             UnexpectedDisconnect?.Invoke();
             if (reason == DisconnectReasons.LogonFailure && !_credRetried)
             {
@@ -423,8 +452,9 @@ namespace Yunway.Client.Rdp
 
         private async void RetryLater(TimeSpan delay, bool forceCredRefresh)
         {
+            var attempt = _attempt;
             await Task.Delay(delay);
-            if (_disposed || _userDisconnect || RdpConnected) return;
+            if (!IsCurrentAttempt(attempt) || RdpConnected) return;
             await DoConnectAsync(forceCredRefresh);
         }
 
@@ -447,7 +477,7 @@ namespace Yunway.Client.Rdp
             _connectButton.Text = state == RdpState.Idle ? "连接" : "重新连接";
             _overlay.Visible = showOverlay;
             if (showOverlay) _overlay.BringToFront();
-            else _rdp.BringToFront();
+            else _rdp?.BringToFront();
             var h = StateChanged;
             if (h != null) h(this, EventArgs.Empty);
         }
@@ -487,12 +517,7 @@ namespace Yunway.Client.Rdp
             {
                 _disposed = true;
                 _resizeTimer.Dispose();
-                try
-                {
-                    if (RdpConnected) _rdp.Disconnect();
-                }
-                catch (Exception) { }
-                try { _rdp.Dispose(); } catch (Exception) { }
+                ReleaseRdpControl();
                 CloseForwarder();
             }
             base.Dispose(disposing);

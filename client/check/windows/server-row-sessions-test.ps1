@@ -1,0 +1,46 @@
+﻿param([Parameter(Mandatory=$true)][string]$Exe)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$a=[Reflection.Assembly]::LoadFrom((Resolve-Path $Exe).Path)
+function Assert($ok,$why){if(!$ok){throw $why}}
+$api=[Activator]::CreateInstance($a.GetType('Yunway.Client.Services.ApiClient'),@('https://fixture.invalid'))
+$user=[Activator]::CreateInstance($a.GetType('Yunway.Client.Models.UserInfo'))
+$user.Id=[Guid]::NewGuid().ToString(); $user.Username='fixture'; $user.DisplayName='测试'
+$api.GetType().GetProperty('User').GetSetMethod($true).Invoke($api,@($user))
+$settings=$a.GetType('Yunway.Client.Services.AppSettings').GetMethod('Defaults').Invoke($null,@())
+$mainType=$a.GetType('Yunway.Client.Forms.MainForm')
+$form=$mainType.GetConstructors()[0].Invoke(@($api,$settings))
+$private=[Reflection.BindingFlags]'Instance,NonPublic,DeclaredOnly'
+$tabs=$mainType.GetField('_tabs',$private).GetValue($form)
+$open=$mainType.GetMethod('OpenServerAsync',$private)
+$state=$a.GetType('Yunway.Client.Rdp.RdpState')
+try {
+    $servers=@(foreach($id in 'a','b') {
+        $s=[Activator]::CreateInstance($a.GetType('Yunway.Client.Models.ServerItem'))
+        $s.Id=$id; $s.Name=$id; $s.HasCredential=$true
+        $s
+    })
+    foreach($s in $servers) {
+        # 没有 Bearer：真实 MainForm/RdpTab 走失败路径，不访问网络或真实账号。
+        $open.Invoke($form,@($s.PSObject.BaseObject)).GetAwaiter().GetResult()
+    }
+    Assert ($tabs.TabCount -eq 3) '两台目标没有各自的标签'
+    $pageA=$tabs.TabPages[1]; $pageB=$tabs.TabPages[2]
+    $tabA=$pageA.Controls[0]; $tabB=$pageB.Controls[0]
+    $setState=$tabA.GetType().GetMethod('SetState',$private)
+    $setState.Invoke($tabA,@([Enum]::Parse($state,'Connecting'),'A fixture'))
+    $setState.Invoke($tabB,@([Enum]::Parse($state,'Connected'),'B fixture'))
+    $mainType.GetMethod('ShowWorkspace',$private).Invoke($form,@())
+    $mainType.GetMethod('DisconnectServer',$private).Invoke($form,@('a'))
+    Assert ($tabs.SelectedIndex -eq 0 -and $tabs.TabCount -eq 3) '首页断开切走了首页或移除了标签'
+    Assert ($tabA.State -eq 'Disconnected' -and !$tabA.IdleDisconnected -and $tabB.State -eq 'Connected') '断开 A 改变了 B 或排入闲置重连'
+    $tabs.SelectedTab=$pageA
+    Assert ($tabA.State -eq 'Disconnected') '切换到手动断开的标签触发重连'
+    $open.Invoke($form,@($servers[0].PSObject.BaseObject)).GetAwaiter().GetResult()
+    Assert ($tabs.TabCount -eq 3 -and $tabs.SelectedTab -eq $pageA -and $pageA.Controls[0] -eq $tabA -and $tabA.State -eq 'Error') '显式重连没有复用原标签或未发起尝试'
+    $mainType.GetMethod('ShowWorkspace',$private).Invoke($form,@())
+    $mainType.GetMethod('ShowServerSession',$private).Invoke($form,@('b'))
+    Assert ($tabs.SelectedTab -eq $pageB -and $tabs.TabCount -eq 3 -and $tabB.State -eq 'Connected') '跳转已连接会话误新建了标签'
+    Write-Host 'MainForm：断开 A 留在首页且不影响 B，手动断开不自动重连，重新连接复用原标签。'
+} finally { $form.Dispose(); $api.Dispose() }

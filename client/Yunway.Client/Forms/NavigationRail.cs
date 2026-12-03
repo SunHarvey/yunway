@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace Yunway.Client.Forms
 {
-    internal enum Destination { Home, Login, Connect, Settings, Lock, Relogin, About }
+    internal enum Destination { Home, Login, Settings, Lock, Relogin, About }
 
     /// <summary>所有窗口共用的侧栏。身份验证期间仅标示当前步骤，切换页面不能跳过验证。</summary>
     internal sealed class NavigationRail : Panel
@@ -73,9 +73,8 @@ namespace Yunway.Client.Forms
             menu.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var utilities = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 1, TabIndex = 3 };
             utilities.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            AddButton(menu, Destination.Home, "主窗口", "\uE80F", signedIn || current == Destination.Home);
+            AddButton(menu, Destination.Home, "我的服务器", "\uE80F", signedIn || current == Destination.Home);
             if (current == Destination.Login) AddButton(menu, Destination.Login, "登录", "\uE77B", true);
-            AddButton(menu, Destination.Connect, "连接服务器…", "\uE7F4", signedIn || current == Destination.Connect);
             AddButton(utilities, Destination.Settings, "设置", "\uE713", signedIn || current == Destination.Settings);
             if (current == Destination.Relogin) AddButton(utilities, Destination.Relogin, "登录过期", "\uE72C", true);
             else AddButton(utilities, Destination.Lock, "锁定", "\uE72E", signedIn || current == Destination.Lock);
@@ -141,7 +140,7 @@ namespace Yunway.Client.Forms
             host.Controls.Add(button, 0, host.RowCount++);
         }
 
-        public void SelectPage(Destination current)
+        public void SelectPage(Destination? current)
         {
             foreach (var item in _buttons)
             {

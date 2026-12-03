@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Windows.Forms;
 using Yunway.Client.Models;
+using Yunway.Client.Rdp;
 
 namespace Yunway.Client.Forms
 {
@@ -15,18 +16,23 @@ namespace Yunway.Client.Forms
         private static readonly Font RowNameFont = new Font(Ui.Font, FontStyle.Bold);
         private readonly TextBox _search = Ui.TextBox();
         private readonly ListBox _groups;
-        private readonly ListBox _list;
+        private readonly Panel _list;
+        private readonly Panel _rowsHost;
+        private readonly List<ServerRow> _rows = new List<ServerRow>();
+        private readonly Dictionary<string, RdpState> _sessionStates = new Dictionary<string, RdpState>(StringComparer.Ordinal);
         private readonly Panel _banner;
         private readonly Label _recentName;
-        private readonly Button _recentButton;
         private readonly Label _empty;
         private readonly Label _heading;
         private readonly Label _listLabel;
         private IList<ServerItem> _servers = new List<ServerItem>();
-        private ServerItem _recent;
-        private int _hoveredRow = -1;
+        private readonly Label _filterLabel;
+        private readonly Button _clearFilter;
+        private ServerRow _selected;
         public IList<ServerItem> Servers => _servers;
         public event Action<ServerItem> Connect;
+        public event Action<string> Disconnect;
+        public event Action<string> ShowSession;
         public event Action RefreshRequested;
 
         public ServerWorkspace(Panel groupPanel)
@@ -70,77 +76,69 @@ namespace Yunway.Client.Forms
             header.Controls.Add(_search, 2, 0);
             header.Controls.Add(refresh, 3, 0);
 
-            _banner = new SkyPanel(SkyScene.Banner) { Dock = DockStyle.Top, Height = 170, Padding = new Padding(25, 0, 25, 0), TabIndex = 1 };
+            _banner = new SkyPanel(SkyScene.Banner) { Dock = DockStyle.Top, Height = 80, Padding = new Padding(18, 8, 18, 8), TabIndex = 1 };
             _banner.SizeChanged += (s,e) => UpdateBannerRegion();
             _banner.DpiChangedAfterParent += (s,e) => UpdateBannerRegion();
-            var recentLabel = new Label { Text = "最近连接", AutoSize = true, ForeColor = Color.FromArgb(233, 245, 255),
-                BackColor = Color.Transparent, Margin = Padding.Empty };
-            _recentName = new Label { AutoEllipsis = true, Height = 34, Dock = DockStyle.Fill, Font = Ui.TitleFont,
+            var recentLabel = new Label { Text = "最近连接", Height = 23, Dock = DockStyle.Top,
+                ForeColor = Color.FromArgb(233, 245, 255), BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.BottomLeft, Margin = Padding.Empty };
+            _recentName = new Label { AutoEllipsis = true, Dock = DockStyle.Fill, Font = Ui.TitleFont,
                 ForeColor = Color.White, BackColor = Color.Transparent, UseMnemonic = false,
-                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 3, 0, 9) };
-            _recentButton = Ui.Button("连接桌面  ↗");
-            _recentButton.AccessibleName = "连接桌面";
-            _recentButton.ForeColor = Ui.Accent;
-            _recentButton.FlatAppearance.BorderSize = 0;
-            _recentButton.FlatAppearance.MouseOverBackColor = Ui.Ice;
-            _recentButton.Anchor = AnchorStyles.Left;
-            _recentButton.Margin = Padding.Empty;
-            _recentButton.Click += (s,e) => RequestConnect(_recent);
-            var recentContent = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = Color.Transparent };
-            recentContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            recentContent.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            for (int i = 0; i < 3; i++) recentContent.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            recentContent.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            recentContent.Controls.Add(recentLabel, 0, 1);
-            recentContent.Controls.Add(_recentName, 0, 2);
-            recentContent.Controls.Add(_recentButton, 0, 3);
-            _banner.Controls.Add(recentContent);
+                TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
+            _banner.Controls.Add(_recentName);
+            _banner.Controls.Add(recentLabel);
 
-            var listArea = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 15, 0, 0), TabIndex = 2 };
-            var listBody = new Panel { Dock = DockStyle.Fill };
-            _listLabel = new Label { Dock = DockStyle.Top, Height = 26, Font = RowNameFont, ForeColor = Ui.Muted };
-            _list = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false,
-                BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = Ui.Ink, AccessibleName = "已授权设备" };
-            _list.HandleCreated += (s,e) => UpdateRowHeight();
-            _list.DpiChangedAfterParent += (s,e) => UpdateRowHeight();
-            _list.DrawItem += DrawServerRow;
-            _list.GotFocus += (s,e) => _list.Invalidate();
-            _list.LostFocus += (s,e) => _list.Invalidate();
-            _list.MouseMove += (s,e) => SetHoveredRow(RowAt(e.Location));
-            _list.MouseLeave += (s,e) => SetHoveredRow(-1);
-            _list.MouseClick += (s,e) =>
+            var listArea = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 8, 0, 0), TabIndex = 2 };
+            var filterBar = new Panel { Dock = DockStyle.Top, Height = 36, TabIndex = 0 };
+            _filterLabel = new Label { Dock = DockStyle.Fill, ForeColor = Ui.Muted, AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, AccessibleName = "当前筛选" };
+            _clearFilter = Ui.Button("清除筛选");
+            _clearFilter.AccessibleName = "清除筛选";
+            _clearFilter.Dock = DockStyle.Right;
+            _clearFilter.Click += (s,e) =>
             {
-                if (e.Button != MouseButtons.Left) return;
-                int index = RowAt(e.Location);
-                if (index >= 0) RequestConnect(((ServerRow)_list.Items[index]).Server);
+                FocusSearch();
+                _search.Clear();
+                if (_groups.Items.Count > 0) _groups.SelectedIndex = 0;
             };
-            _list.KeyDown += (s,e) =>
-            {
-                if (e.KeyCode != Keys.Enter) return;
-                RequestConnect(Selected);
-                e.SuppressKeyPress = true;
-            };
-            _empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Ui.Muted };
+            filterBar.Controls.Add(_filterLabel);
+            filterBar.Controls.Add(_clearFilter);
+            var listBody = new Panel { Dock = DockStyle.Fill, TabIndex = 2 };
+            _listLabel = new Label { Dock = DockStyle.Top, Height = 26, Font = RowNameFont, ForeColor = Ui.Muted,
+                TextAlign = ContentAlignment.MiddleLeft };
+            _list = new Panel { Dock = DockStyle.Fill, AutoScroll = true, AccessibleName = "已授权设备" };
+            _rowsHost = new Panel { Dock = DockStyle.Top, Height = 0 };
+            _list.Controls.Add(_rowsHost);
+            _list.DpiChangedAfterParent += (s,e) => ResizeRows();
+            _empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Ui.Muted,
+                AccessibleName = "服务器列表空状态" };
             listBody.Controls.Add(_empty);
             listBody.Controls.Add(_list);
             listArea.Controls.Add(listBody);
             listArea.Controls.Add(_listLabel);
+            listArea.Controls.Add(filterBar);
             Controls.Add(listArea);
             Controls.Add(_banner);
             Controls.Add(header);
             UpdateBannerRegion();
             _groups.SelectedIndexChanged += OnGroupChanged;
             _search.TextChanged += (s,e) => Filter();
+            _search.PreviewKeyDown += (s,e) =>
+            {
+                if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down) e.IsInputKey = true;
+            };
             _search.KeyDown += (s,e) =>
             {
-                if (e.KeyCode == Keys.Enter && _list.Items.Count > 0)
+                if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Down) return;
+                if (_rows.Count > 0)
                 {
-                    RequestConnect(Selected ?? ((ServerRow)_list.Items[0]).Server);
-                    e.SuppressKeyPress = true;
+                    SelectRow(_selected ?? _rows[0]);
+                    if (e.KeyCode == Keys.Down) _selected.FocusName();
                 }
-                if (e.KeyCode == Keys.Down) { FocusList(); e.SuppressKeyPress = true; }
+                e.SuppressKeyPress = true;
             };
             SetRecent(null);
+            Filter();
             ResumeLayout(true);
         }
 
@@ -151,103 +149,25 @@ namespace Yunway.Client.Forms
                 _banner.Region = new Region(path);
         }
 
-        private void UpdateRowHeight() { _list.ItemHeight = ScaleLogical(53); }
-        private int ScaleLogical(int value) { return (value * DeviceDpi + 48) / 96; }
-        private ServerItem Selected { get { return (_list.SelectedItem as ServerRow)?.Server; } }
+        private static int Pixels(Control control, int value) { return (value * control.DeviceDpi + 48) / 96; }
+        private int ScaleLogical(int value) { return Pixels(this, value); }
         private static string Group(ServerItem server) { return string.IsNullOrEmpty(server.Group) ? "未分组" : server.Group; }
 
-        private int RowAt(Point location)
-        {
-            int index = _list.IndexFromPoint(location);
-            return index >= 0 && _list.GetItemRectangle(index).Contains(location) ? index : -1;
-        }
-
-        private void SetHoveredRow(int index)
-        {
-            if (_hoveredRow == index) return;
-            _hoveredRow = index;
-            _list.Cursor = index < 0 ? Cursors.Default : Cursors.Hand;
-            _list.Invalidate();
-        }
-
-        private void DrawServerRow(object sender, DrawItemEventArgs e)
-        {
-            if (e.Index < 0 || e.Index >= _list.Items.Count) return;
-            var server = ((ServerRow)_list.Items[e.Index]).Server;
-            var bounds = e.Bounds;
-            bool selected = (e.State & DrawItemState.Selected) != 0;
-            using (var background = new SolidBrush(selected ? Ui.Hover : e.Index == _hoveredRow ? RowSoft : Color.White))
-                e.Graphics.FillRectangle(background, bounds);
-            if (e.Index < _list.Items.Count - 1)
-            {
-                using (var line = new Pen(RowLine))
-                    e.Graphics.DrawLine(line, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
-            }
-
-            int centerY = bounds.Top + bounds.Height / 2;
-            int iconSize = ScaleLogical(32);
-            var icon = new Rectangle(bounds.Left + ScaleLogical(4), centerY - iconSize / 2, iconSize, iconSize);
-            DrawDeviceIcon(e.Graphics, icon, server.HasCredential ? Ui.Ink : Ui.Muted);
-            int arrowCenter = bounds.Right - ScaleLogical(16);
-            DrawArrow(e.Graphics, arrowCenter, centerY);
-
-            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-            int textLeft = icon.Right + ScaleLogical(10);
-            int textRight = arrowCenter - ScaleLogical(12);
-            int textWidth = textRight - textLeft;
-            if (textWidth > 0)
-            {
-                string description = server.HasCredential ? server.Description : "未配置 Windows 账号";
-                int lineHeight = ScaleLogical(18);
-                TextRenderer.DrawText(e.Graphics, server.Name ?? "", RowNameFont,
-                    new Rectangle(textLeft, centerY - lineHeight, textWidth, lineHeight), server.HasCredential ? Ui.Ink : Ui.Muted, flags);
-                string group = Group(server);
-                var detail = new Rectangle(textLeft, centerY, textWidth, lineHeight);
-                TextRenderer.DrawText(e.Graphics, group, Ui.Font, detail, Ui.Muted, flags);
-                if (!string.IsNullOrWhiteSpace(description))
-                {
-                    int afterGroup = TextRenderer.MeasureText(e.Graphics, group + "  ·  ", Ui.Font, Size.Empty, flags).Width;
-                    if (afterGroup < textWidth)
-                    {
-                        detail.X += afterGroup;
-                        detail.Width -= afterGroup;
-                        TextRenderer.DrawText(e.Graphics, description, Ui.Font, detail, Ui.Muted, flags);
-                    }
-                }
-            }
-            if (_list.Focused && (e.State & DrawItemState.Focus) != 0)
-                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(bounds, -1, -1), Ui.Ink, Ui.Hover);
-        }
-
-        private void DrawDeviceIcon(Graphics graphics, Rectangle bounds, Color color)
+        private static void DrawDeviceIcon(Graphics graphics, Control control, Rectangle bounds, Color color)
         {
             var state = graphics.Save();
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = RoundedRect(bounds, ScaleLogical(7)))
+            using (var path = RoundedRect(bounds, Pixels(control, 7)))
             using (var fill = new SolidBrush(RowSoft))
-            using (var pen = new Pen(color, ScaleLogical(1)))
+            using (var pen = new Pen(color, Pixels(control, 1)))
             {
                 graphics.FillPath(fill, path);
                 int x = bounds.Left + bounds.Width / 2;
                 int y = bounds.Top + bounds.Height / 2;
-                int side = ScaleLogical(7);
-                graphics.DrawRectangle(pen, x - side, y - ScaleLogical(6), side * 2, ScaleLogical(10));
-                graphics.DrawLine(pen, x, y + ScaleLogical(4), x, y + ScaleLogical(7));
-                graphics.DrawLine(pen, x - ScaleLogical(4), y + ScaleLogical(7), x + ScaleLogical(4), y + ScaleLogical(7));
-            }
-            graphics.Restore(state);
-        }
-
-        private void DrawArrow(Graphics graphics, int x, int y)
-        {
-            var state = graphics.Save();
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var pen = new Pen(Ui.Muted, ScaleLogical(1)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-            {
-                int radius = ScaleLogical(4);
-                graphics.DrawLine(pen, x - ScaleLogical(7), y, x + radius, y);
-                graphics.DrawLines(pen, new[] { new Point(x, y - radius), new Point(x + radius, y), new Point(x, y + radius) });
+                int side = Pixels(control, 7);
+                graphics.DrawRectangle(pen, x - side, y - Pixels(control, 6), side * 2, Pixels(control, 10));
+                graphics.DrawLine(pen, x, y + Pixels(control, 4), x, y + Pixels(control, 7));
+                graphics.DrawLine(pen, x - Pixels(control, 4), y + Pixels(control, 7), x + Pixels(control, 4), y + Pixels(control, 7));
             }
             graphics.Restore(state);
         }
@@ -349,67 +269,206 @@ namespace Yunway.Client.Forms
             _groups.EndUpdate();
             _groups.SelectedIndexChanged += OnGroupChanged;
             SetRecent(recentId);
+            Filter();
         }
 
         public void SetRecent(string id)
         {
-            _recent = _servers.FirstOrDefault(server => server.Id == id && server.HasCredential);
-            _recentName.Text = _recent == null ? "尚无连接记录" : _recent.Name;
-            _recentButton.Visible = _recent != null;
-            Filter();
+            var recent = _servers.FirstOrDefault(server => server.Id == id);
+            _recentName.Text = recent == null ? "尚无连接记录" : recent.Name;
+        }
+
+        public void SetSessionState(string serverId, RdpState? state)
+        {
+            if (string.IsNullOrEmpty(serverId)) return;
+            if (state.HasValue) _sessionStates[serverId] = state.Value;
+            else _sessionStates.Remove(serverId);
+            foreach (var row in _rows)
+                if (row.Server.Id == serverId) row.SetState(state);
         }
 
         private void Filter()
         {
-            string group = (_groups.SelectedItem as GroupRow)?.Name;
+            var group = (_groups.SelectedItem as GroupRow)?.Name;
             string query = _search.Text.Trim();
-            var selected = Selected;
-            _heading.Text = group ?? "我的服务器";
+            string previousId = _selected?.Server.Id;
+            _filterLabel.Text = "分组：" + (group ?? "全部服务器") + (query.Length == 0 ? "" : "   ·   搜索：" + query);
+            _filterLabel.AccessibleDescription = _filterLabel.Text;
+            _clearFilter.Visible = group != null || _search.Text.Length != 0;
             _listLabel.Text = query.Length == 0 ? "已授权设备" : "搜索结果";
             _banner.Visible = group == null && query.Length == 0;
-            _list.BeginUpdate();
-            SetHoveredRow(-1);
-            _list.Items.Clear();
+            _list.SuspendLayout();
+            _rowsHost.SuspendLayout();
+            _list.AutoScrollPosition = Point.Empty;
+            foreach (var row in _rows) row.Dispose();
+            _rows.Clear();
+            _selected = null;
             foreach (var server in _servers)
             {
                 if (group != null && Group(server) != group) continue;
                 if (query.Length > 0 && !new[] { server.Name, Group(server), server.Description }.Any(
                     value => value != null && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                int index = _list.Items.Add(new ServerRow(server));
-                if (selected != null && server.Id == selected.Id) _list.SelectedIndex = index;
+                var row = new ServerRow(this, server) { TabIndex = _rows.Count };
+                _rowsHost.Controls.Add(row);
+                _rows.Add(row);
+                if (!string.IsNullOrEmpty(server.Id) && _sessionStates.TryGetValue(server.Id, out var state)) row.SetState(state);
+                if (server.Id != null && server.Id == previousId) SelectRow(row);
             }
-            _list.EndUpdate();
+            ResizeRows();
+            _rowsHost.ResumeLayout(true);
+            _list.ResumeLayout(true);
             _empty.Text = _servers.Count == 0 ? "暂无已授权的服务器" : "没有匹配的服务器";
-            _empty.Visible = _list.Items.Count == 0;
-            _list.Visible = _list.Items.Count > 0;
+            _empty.Visible = _rows.Count == 0;
+            _list.Visible = _rows.Count > 0;
+        }
+
+        private void ResizeRows()
+        {
+            int height = Pixels(_list, 54);
+            for (int i = 0; i < _rows.Count; i++)
+                _rows[i].SetBounds(0, i * height, _rowsHost.ClientSize.Width, height);
+            _rowsHost.Height = height * _rows.Count;
         }
 
         public void FocusSearch() { _search.Focus(); }
-        public void ConnectSelection()
+
+        private void SelectRow(ServerRow row)
         {
-            var server = Selected ?? (_list.Items.Count == 1 ? ((ServerRow)_list.Items[0]).Server : null);
-            if (server == null) { FocusList(); return; }
-            RequestConnect(server);
+            if (_selected == row) return;
+            _selected?.SetSelected(false);
+            _selected = row;
+            row.SetSelected(true);
         }
 
-        private void FocusList()
+        private sealed class ServerRow : Panel
         {
-            if (_list.Items.Count == 0) return;
-            if (_list.SelectedIndex < 0) _list.SelectedIndex = 0;
-            _list.Focus();
-        }
+            private readonly Button _name;
+            private readonly Label _detail;
+            private readonly Label _status;
+            private readonly Button _connect;
+            private readonly Button _disconnect;
+            private RdpState? _state;
 
-        private void RequestConnect(ServerItem server)
-        {
-            var handler = Connect;
-            if (server != null && handler != null) handler(server);
-        }
-
-        private sealed class ServerRow
-        {
-            public ServerRow(ServerItem server) { Server = server; }
             public ServerItem Server { get; }
-            public override string ToString() { return Server.Name ?? ""; }
+
+            public ServerRow(ServerWorkspace workspace, ServerItem server)
+            {
+                Server = server;
+                SuspendLayout();
+                DoubleBuffered = true;
+                Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
+                BackColor = Color.White;
+                _name = new Button { Text = server.Name ?? "", AutoEllipsis = true, Font = RowNameFont,
+                    FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false,
+                    UseVisualStyleBackColor = false, TabIndex = 0 };
+                _name.FlatAppearance.BorderSize = 0;
+                _name.FlatAppearance.MouseOverBackColor = RowSoft;
+                _name.FlatAppearance.MouseDownBackColor = Ui.Hover;
+                _detail = new Label { Text = Group(server) + (string.IsNullOrWhiteSpace(server.Description) ? "" : "  ·  " + server.Description),
+                    Font = Ui.Font, ForeColor = Ui.Muted, AutoEllipsis = true, UseMnemonic = false, BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleLeft };
+                _status = new Label { AccessibleName = (server.Name ?? "") + " 状态", Font = Ui.Font, AutoEllipsis = true,
+                    TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
+                _connect = CreateAction("连接", 1);
+                _disconnect = CreateAction("断开", 2);
+                Controls.AddRange(new Control[] { _name, _detail, _status, _connect, _disconnect });
+                Click += (s,e) => { workspace.SelectRow(this); FocusName(); };
+                _detail.Click += (s,e) => { workspace.SelectRow(this); FocusName(); };
+                _status.Click += (s,e) => { workspace.SelectRow(this); FocusName(); };
+                _name.Enter += (s,e) => workspace.SelectRow(this);
+                _connect.Enter += (s,e) => workspace.SelectRow(this);
+                _disconnect.Enter += (s,e) => workspace.SelectRow(this);
+                _name.Click += (s,e) =>
+                {
+                    workspace.SelectRow(this);
+                    if (_state == RdpState.Connected) workspace.ShowSession?.Invoke(server.Id);
+                };
+                _connect.Click += (s,e) =>
+                {
+                    workspace.SelectRow(this);
+                    if (_connect.Enabled) workspace.Connect?.Invoke(server);
+                };
+                _disconnect.Click += (s,e) =>
+                {
+                    workspace.SelectRow(this);
+                    if (_disconnect.Enabled) workspace.Disconnect?.Invoke(server.Id);
+                };
+                SetState(null);
+                SetSelected(false);
+                ResumeLayout(true);
+            }
+
+            private Button CreateAction(string text, int tabIndex)
+            {
+                var button = Ui.Button(text);
+                button.AutoSize = false;
+                button.MinimumSize = Size.Empty;
+                button.Font = Ui.Font;
+                button.TabIndex = tabIndex;
+                button.AccessibleName = text + " " + _name.Text;
+                return button;
+            }
+
+            public void SetState(RdpState? state)
+            {
+                _state = state;
+                bool connected = state == RdpState.Connected;
+                bool connecting = state == RdpState.Connecting;
+                _name.AccessibleName = (connected ? "切换到会话 " : "") + _name.Text;
+                _name.Cursor = connected ? Cursors.Hand : Cursors.Default;
+                _name.ForeColor = connected ? Ui.Accent : Server.HasCredential ? Ui.Ink : Ui.Muted;
+                _connect.Enabled = !connected && !connecting && Server.HasCredential;
+                _disconnect.Enabled = connected || connecting;
+                _connect.Cursor = _connect.Enabled ? Cursors.Hand : Cursors.Default;
+                _disconnect.Cursor = _disconnect.Enabled ? Cursors.Hand : Cursors.Default;
+                switch (state)
+                {
+                    case RdpState.Connected: _status.Text = "已连接"; break;
+                    case RdpState.Connecting: _status.Text = "连接中"; break;
+                    case RdpState.Disconnected: _status.Text = "已断开"; break;
+                    case RdpState.Error: _status.Text = "连接失败"; break;
+                    default: _status.Text = "未连接"; break;
+                }
+                if (!Server.HasCredential && !connected && !connecting) _status.Text = "未配置凭据";
+                _status.ForeColor = connected ? Color.FromArgb(19, 111, 69) : state == RdpState.Error ? Ui.ErrorColor : Ui.Muted;
+                _connect.AccessibleDescription = _disconnect.AccessibleDescription = _status.AccessibleDescription = _status.Text;
+                Invalidate();
+            }
+
+            public void SetSelected(bool selected)
+            {
+                BackColor = selected ? RowSoft : Color.White;
+                _name.BackColor = BackColor;
+            }
+
+            public void FocusName() { _name.Focus(); }
+
+            protected override void OnLayout(LayoutEventArgs e)
+            {
+                base.OnLayout(e);
+                if (_disconnect == null) return;
+                int left = Pixels(this, 47);
+                int right = Math.Max(left, Width - Pixels(this, 6));
+                int actionWidth = Pixels(this, 82), actionHeight = Pixels(this, 32);
+                int connectLeft = Math.Max(left, right - 2 * actionWidth - Pixels(this, 8));
+                int statusLeft = Math.Max(left, connectLeft - Pixels(this, 125));
+                int nameWidth = Math.Max(0, statusLeft - left - Pixels(this, 8));
+                int middle = Height / 2;
+                _name.SetBounds(left - Pixels(this, 2), middle - Pixels(this, 22), nameWidth, Pixels(this, 23));
+                _detail.SetBounds(left, middle + Pixels(this, 1), nameWidth, Pixels(this, 18));
+                _status.SetBounds(statusLeft, 0, Math.Max(0, connectLeft - statusLeft - Pixels(this, 8)), Height);
+                _connect.SetBounds(connectLeft, middle - actionHeight / 2, actionWidth, actionHeight);
+                _disconnect.SetBounds(Math.Max(left, right - actionWidth), middle - actionHeight / 2, actionWidth, actionHeight);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                int icon = Pixels(this, 32);
+                DrawDeviceIcon(e.Graphics, this, new Rectangle(Pixels(this, 4), (Height - icon) / 2, icon, icon),
+                    Server.HasCredential || _state == RdpState.Connected ? Ui.Ink : Ui.Muted);
+                using (var line = new Pen(RowLine)) e.Graphics.DrawLine(line, 0, Height - 1, Width, Height - 1);
+            }
         }
     }
 }
