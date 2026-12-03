@@ -64,9 +64,11 @@ win_pass="$(openssl rand -hex 8)Bb2!"
 
 "$gate" init >/dev/null
 "$gate" user add -username alice -display 测试用户 -password "$user_pass" >/dev/null
+"$gate" user add -username colleague -display 同事 -password "$user_pass" >/dev/null
 "$gate" server add -name win1 -group 测试 -address "127.0.0.1:$win_port" >/dev/null
 "$gate" cred set -server win1 -win-user 'WIN1\yunway' -win-password "$win_pass" >/dev/null
 "$gate" grant add -user alice -server win1 >/dev/null
+"$gate" grant add -user colleague -group 测试 >/dev/null
 
 "$gate" serve >"$work/gate.log" 2>&1 &
 gate_pid=$!

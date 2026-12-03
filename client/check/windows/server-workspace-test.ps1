@@ -58,6 +58,7 @@ $list = [Activator]::CreateInstance($listType)
 foreach ($spec in @(@('a','Alpha','QA',$true), @('b','Beta','QA',$false), @('c','Gamma','Ops',$true))) {
     $s = [Activator]::CreateInstance($t)
     $s.Id = $spec[0]; $s.Name = $spec[1]; $s.Group = $spec[2]; $s.HasCredential = $spec[3]
+    $s.OtherConnectedUsers = [string[]]@()
     $list.Add($s)
 }
 $form = New-Object Windows.Forms.Form
@@ -67,6 +68,7 @@ $form.ClientSize = New-Object Drawing.Size(900, 560)
 $sidebar = New-Object Windows.Forms.Panel
 $sidebar.Dock = 'Left'; $sidebar.Width = 165
 $w = [Activator]::CreateInstance($a.GetType('Yunway.Client.Forms.ServerWorkspace'), @($sidebar.PSObject.BaseObject))
+$w.CurrentUserName = '小王'
 try {
     $form.Controls.Add($w); $form.Controls.Add($sidebar); $form.Show()
     $w.SetServers($list, 'a')
@@ -103,6 +105,19 @@ try {
     Assert ($connect.Left -eq $noCredential.Left -and $connect.Width -eq $noCredential.Width) 'Row actions do not share a fixed column'
     Assert ((Find-Control $w 'Beta 状态').Text -eq '未配置凭据') 'Missing account status is not visible'
     Assert ($status.Text -eq '未连接') 'New server is not shown as disconnected'
+    $connect.Focus() | Out-Null
+    $list[0].OtherConnectedUsers = [string[]]@('李明','小林')
+    $w.SetServers($list, 'a')
+    Assert ([object]::ReferenceEquals($status, (Find-Control $w 'Alpha 状态'))) 'Presence refresh replaced the row'
+    Assert ($connect.Focused) 'Presence refresh lost keyboard focus'
+    Assert ($status.Text -eq '李明、小林 已连接' -and $connect.Enabled -and !$disconnect.Enabled) 'Colleague presence is missing or enabled remote disconnect'
+    Set-State 'a' 'Connected'
+    Assert ($status.Text -eq '小王（我）已连接 · 李明、小林 已连接') 'Local and colleague connections must both be visible'
+    Set-State 'a' $null
+    $w.ClearPresence()
+    Assert ($status.Text -eq '同事连接状态未知') 'Failed sync retained stale names'
+    $list[0].OtherConnectedUsers = [string[]]@()
+    $w.SetServers($list, 'a')
     Assert (!(Find-Control $w '连接桌面')) 'Recent summary still includes a connection action'
     [WorkspaceFixture]::Key($alpha, [Windows.Forms.Keys]::Tab)
     Assert ($connect.Focused) 'Tab did not move from the server name to its inline action'
@@ -113,8 +128,8 @@ try {
     [WorkspaceFixture]::Key($disconnect, [Windows.Forms.Keys]::Space)
     Assert ([WorkspaceFixture]::Disconnects.Count -eq 1 -and [WorkspaceFixture]::Disconnects[0] -eq 'a') 'In-flight disconnect did not cancel the selected server'
     Set-State 'a' 'Connected'
-    Assert ($status.Text -eq '已连接' -and !$connect.Enabled -and $disconnect.Enabled) 'Live state did not change the inline action to Disconnect'
-    Assert ([WorkspaceFixture]::AccessibleDescription($status) -eq '已连接') 'The live status is missing from its accessibility object'
+    Assert ($status.Text -eq '小王（我）已连接' -and !$connect.Enabled -and $disconnect.Enabled) 'Live state did not change the inline action to Disconnect'
+    Assert ([WorkspaceFixture]::AccessibleDescription($status) -eq $status.Text) 'The live status is missing from its accessibility object'
     (Find-Control $w '切换到会话 Alpha').PerformClick()
     Assert ([WorkspaceFixture]::Shows.Count -eq 1 -and [WorkspaceFixture]::Shows[0] -eq 'a' -and [WorkspaceFixture]::Connects.Count -eq 1) 'Connected name did not switch to the existing session'
     [WorkspaceFixture]::Key($disconnect, [Windows.Forms.Keys]::Space)

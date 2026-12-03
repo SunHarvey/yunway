@@ -97,6 +97,7 @@ namespace Yunway.Check
             Check(sync.ClientVersion != null && !AppInfo.IsNewer(sync.ClientVersion.LatestVersion, "0.1.0"), "没有配置新版本时不提示更新");
             var srv = list[0];
             Check(srv.Host == "127.0.0.1", "客户端收到 Gate 录入的 Windows 主机地址");
+            Check(srv.OtherConnectedUsers?.Length == 0, "空闲服务器返回空的连接者名单");
 
             var cred = await sync.GetCredentialAsync(srv.Id, false);
             Check(cred != null && !string.IsNullOrEmpty(cred.Username) && !string.IsNullOrEmpty(cred.Password) && cred.Version == srv.CredentialVersion,
@@ -106,6 +107,7 @@ namespace Yunway.Check
             Console.WriteLine("[连接]");
             var listener = new TcpListener(IPAddress.Loopback, winPort);
             listener.Start();
+            var colleague = new ApiClient(gate);
             try
             {
                 var conn = await api.ConnectAsync(srv.Id);
@@ -146,6 +148,15 @@ namespace Yunway.Check
                             if (up != null) ws.Write(up, 0, up.Length);
                             var down = ReadExactly(cs, msg.Length);
                             Check(up != null && down != null && down.SequenceEqual(msg), "之后的数据双向转发正常");
+                            await colleague.LoginAsync("colleague", pass, "");
+                            var shared = (await colleague.GetServersAsync()).Servers.Single();
+                            Check(shared.Id == srv.Id && shared.OtherConnectedUsers.SequenceEqual(new[] { api.User.DisplayName }),
+                                "同事登录后首次同步即可通过分组授权看到连接者的显示名");
+                            Check((await api.GetServersAsync()).Servers.Single().OtherConnectedUsers.Length == 0, "自己的连接不重复计入同事名单");
+                            Exec(gateBin, "grant", "del", "-user", "colleague", "-group", srv.Group);
+                            Check((await colleague.GetServersAsync()).Servers.Count == 0, "收回授权后，活跃服务器及连接者都不可见");
+                            Exec(gateBin, "grant", "add", "-user", "colleague", "-server", srv.Id);
+                            Check((await colleague.GetServersAsync()).Servers.Single().OtherConnectedUsers.Length == 1, "单台授权也能看到连接者");
                         }
                     }
                 }
@@ -156,6 +167,13 @@ namespace Yunway.Check
                     catch (SocketException) { portClosed = true; }
                 }
                 Check(portClosed, "转发结束后本机端口已关闭，不能再连");
+                if (colleague.User != null)
+                {
+                    var timeout = Stopwatch.StartNew();
+                    while ((await colleague.GetServersAsync()).Servers.Single().OtherConnectedUsers.Length != 0 && timeout.ElapsedMilliseconds < 3000)
+                        await Task.Delay(50);
+                    Check((await colleague.GetServersAsync()).Servers.Single().OtherConnectedUsers.Length == 0, "断开代理连接后，同事刷新时名字消失");
+                }
 
                 var conn2 = await api.ConnectAsync(srv.Id);
                 TlsForwarderException fe = null;
@@ -186,6 +204,7 @@ namespace Yunway.Check
             finally
             {
                 listener.Stop();
+                colleague.Dispose();
             }
 
             Console.WriteLine("[改密后同步]");

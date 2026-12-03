@@ -13,11 +13,13 @@
 | POST | `/api/v1/session/reauth` | 使用已有 Bearer（允许自然过期）和与登录相同的 JSON 复验当前会话；不会接管其他会话 |
 | POST | `/api/v1/logout` | 退出（只记审计，客户端丢弃令牌即可） |
 | GET | `/api/v1/me` | 当前用户 |
-| GET | `/api/v1/servers` | 有权限的服务器：`{"servers":[{"id","name","host","group","description","has_credential","credential_version","credential_id"}],"client":{"latest_version","download_url"}}`。此处的 `host` 是后台录入的 Windows 服务器 IP 或主机名，不含 RDP 端口。 |
+| GET | `/api/v1/servers` | 有权限的服务器：`{"servers":[{"id","name","host","group","description","has_credential","credential_version","credential_id","other_connected_users"}],"client":{"latest_version","download_url"}}`。此处的 `host` 是后台录入的 Windows 服务器 IP 或主机名，不含 RDP 端口。 |
 | GET | `/api/v1/servers/{id}/credential` | Windows 账号：`{"credential_id","username","password","version"}`（每次调用写审计） |
 | POST | `/api/v1/servers/{id}/connect` | 领连接令牌：`{"host","port","token","expires_in","tls_sha256"}`。签发前 Gate 先核对 Windows 的身份（见下面"服务器身份"） |
 | GET | `/api/v1/version` | 客户端最新版本（不需要登录） |
 | GET | `/healthz` | 健康检查，返回 ok |
+
+`other_connected_users` 列出当前通过 Gate 连接这台服务器的其他云栈用户的显示名，无显示名时使用用户名。同一账号的多条连接只列一次。Gate 按请求者当前的单台或分组授权返回服务器。空数组表示没有其他连接者，`null` 表示 Gate 暂时无法取得完整名单。
 
 登录和复验请求为 `{"username":"…","password":"…","totp_code":"…"}`；仅在已启用 TOTP 时需要 `totp_code`。成功均为 `200`，返回 `{"access_token":"…","expires_at":"…","user":{"id":"…","username":"…","display_name":"…","totp_enabled":false}}`，`expires_at` 是 RFC 3339 时间。复验用户名必须与 Bearer 所属账号相同。错误包括 `400 bad_request`、`401 invalid_credentials`、`401 totp_required`、`401 totp_invalid`（也包括同一账号跨 Gate 或跨客户端/管理控制台重用同一个验证码时间窗）、`403 disabled`、`429 locked`（`Retry-After` 为等待秒数）。
 

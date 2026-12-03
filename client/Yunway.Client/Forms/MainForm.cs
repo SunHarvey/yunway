@@ -16,6 +16,7 @@ namespace Yunway.Client.Forms
     public sealed class MainForm : Form
     {
         private static readonly TimeSpan SyncInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ListSyncInterval = TimeSpan.FromSeconds(30);
 
         private readonly ApiClient _api;
         private readonly AppSettings _settings;
@@ -35,6 +36,7 @@ namespace Yunway.Client.Forms
         private readonly ToolStripStatusLabel _syncLabel;
         private readonly ToolStripStatusLabel _updateLabel;
         private readonly Timer _syncTimer;
+        private bool _refreshingServers;
         private readonly Timer _idleTimer;
         private readonly Timer _sessionTimer;
         private LoginForm _authForm;
@@ -94,7 +96,9 @@ namespace Yunway.Client.Forms
                 if (_secondary == null && !_rail.ContainsFocus) CurrentTab()?.FocusSession();
             };
             _rail.Navigate += Navigate;
-            _workspace = new ServerWorkspace(_rail.Groups);
+            _workspace = new ServerWorkspace(_rail.Groups) {
+                CurrentUserName = string.IsNullOrWhiteSpace(api.User.DisplayName) ? api.User.Username : api.User.DisplayName
+            };
             _workspace.Connect += async server => await OpenServerAsync(server);
             _workspace.Disconnect += DisconnectServer;
             _workspace.ShowSession += ShowServerSession;
@@ -133,6 +137,7 @@ namespace Yunway.Client.Forms
 
             _syncTimer = new Timer { Interval = (int)SyncInterval.TotalMilliseconds };
             _syncTimer.Tick += async (s, e) => await RefreshServersAsync(false);
+            _workspace.VisibleChanged += (s, e) => UpdateSyncInterval();
             _idleTimer = new Timer { Interval = 15000 };
             _idleTimer.Tick += OnIdleTick;
             _sessionTimer = new Timer { Interval = 30000 };
@@ -142,6 +147,7 @@ namespace Yunway.Client.Forms
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            _syncTimer.Interval = DesiredSyncInterval();
             _syncTimer.Start();
             _idleTimer.Start();
             _sessionTimer.Start();
@@ -155,13 +161,30 @@ namespace Yunway.Client.Forms
 
         // ---------------- 服务器列表 ----------------
 
+        private int DesiredSyncInterval()
+        {
+            bool onList = _workspace.Visible && WindowState != FormWindowState.Minimized && CanUseWorkspace;
+            return (int)(onList ? ListSyncInterval : SyncInterval).TotalMilliseconds;
+        }
+
+        private void UpdateSyncInterval()
+        {
+            if (_syncTimer == null || !_syncTimer.Enabled || _closing) return;
+            int interval = DesiredSyncInterval();
+            if (_syncTimer.Interval == interval) return;
+            _syncTimer.Interval = interval;
+            if (interval == (int)ListSyncInterval.TotalMilliseconds) _ = RefreshServersAsync(false);
+        }
+
         private async Task RefreshServersAsync(bool showErrors)
         {
+            if (_closing || _sessionReplaced || _refreshingServers) return;
+            _refreshingServers = true;
             try
             {
                 _syncLabel.Text = "正在同步…";
                 var servers = await _sync.RefreshAsync();
-                if (IsDisposed || Disposing) return;
+                if (_closing || _sessionReplaced || IsDisposed || Disposing) return;
                 _workspace.SetServers(servers, _settings.RecentOwner == _recentOwner ? _settings.RecentServer : null);
                 _syncLabel.Text = string.Format("{0} 台服务器，同步于 {1:HH:mm}", servers.Count, _sync.LastSync);
                 var v = _sync.ClientVersion;
@@ -174,14 +197,19 @@ namespace Yunway.Client.Forms
             }
             catch (ApiException ex)
             {
+                if (_closing || _sessionReplaced || IsDisposed || Disposing) return;
+                _workspace.ClearPresence();
                 _syncLabel.Text = "同步失败：" + ex.Message;
                 if (showErrors && !ex.IsUnauthorized) Ui.Error(this, "获取服务器列表失败：" + ex.Message);
             }
             catch (Exception ex)
             {
+                if (_closing || _sessionReplaced || IsDisposed || Disposing) return;
+                _workspace.ClearPresence();
                 Log.Write("同步异常: " + ex);
                 _syncLabel.Text = "同步失败：" + ex.Message;
             }
+            finally { _refreshingServers = false; }
         }
 
         private async void Navigate(Destination page)
@@ -454,6 +482,7 @@ namespace Yunway.Client.Forms
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            UpdateSyncInterval();
             if (WindowState == FormWindowState.Minimized)
             {
                 if (_minimizedAt == DateTime.MaxValue) _minimizedAt = DateTime.Now;

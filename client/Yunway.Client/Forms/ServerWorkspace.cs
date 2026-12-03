@@ -30,6 +30,7 @@ namespace Yunway.Client.Forms
         private readonly Button _clearFilter;
         private ServerRow _selected;
         public IList<ServerItem> Servers => _servers;
+        public string CurrentUserName { get; set; }
         public event Action<ServerItem> Connect;
         public event Action<string> Disconnect;
         public event Action<string> ShowSession;
@@ -253,7 +254,16 @@ namespace Yunway.Client.Forms
         private void OnGroupChanged(object sender, EventArgs e) { Filter(); }
         public void SetServers(IList<ServerItem> servers, string recentId)
         {
-            _servers = servers;
+            // 只更新在线名单时沿用当前行，保留焦点、筛选和滚动位置。
+            if (_groups.Items.Count > 0 && _servers.Count == servers.Count && _servers.Zip(servers, SameServer).All(same => same))
+            {
+                for (int i = 0; i < servers.Count; i++)
+                    _servers[i].OtherConnectedUsers = servers[i].OtherConnectedUsers;
+                foreach (var row in _rows) row.UpdateStatus();
+                SetRecent(recentId);
+                return;
+            }
+            _servers = servers.ToList();
             var previousGroup = (_groups.SelectedItem as GroupRow)?.Name;
             _groups.SelectedIndexChanged -= OnGroupChanged;
             _groups.BeginUpdate();
@@ -270,6 +280,19 @@ namespace Yunway.Client.Forms
             _groups.SelectedIndexChanged += OnGroupChanged;
             SetRecent(recentId);
             Filter();
+        }
+
+        private static bool SameServer(ServerItem a, ServerItem b)
+        {
+            return a.Id == b.Id && a.Name == b.Name && a.Host == b.Host && a.Group == b.Group &&
+                a.Description == b.Description && a.HasCredential == b.HasCredential &&
+                a.CredentialId == b.CredentialId && a.CredentialVersion == b.CredentialVersion;
+        }
+
+        public void ClearPresence()
+        {
+            foreach (var server in _servers) server.OtherConnectedUsers = null;
+            foreach (var row in _rows) row.UpdateStatus();
         }
 
         public void SetRecent(string id)
@@ -348,12 +371,14 @@ namespace Yunway.Client.Forms
             private readonly Button _connect;
             private readonly Button _disconnect;
             private RdpState? _state;
+            private readonly string _currentUserName;
 
             public ServerItem Server { get; }
 
             public ServerRow(ServerWorkspace workspace, ServerItem server)
             {
                 Server = server;
+                _currentUserName = workspace.CurrentUserName;
                 SuspendLayout();
                 DoubleBuffered = true;
                 Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
@@ -369,7 +394,7 @@ namespace Yunway.Client.Forms
                 _detail = new Label { Text = string.Join("  ·  ", details.Where(value => !string.IsNullOrWhiteSpace(value))),
                     Font = Ui.Font, ForeColor = Ui.Muted, AutoEllipsis = true, UseMnemonic = false, BackColor = Color.Transparent,
                     TextAlign = ContentAlignment.MiddleLeft };
-                _status = new Label { AccessibleName = (server.Name ?? "") + " 状态", Font = Ui.Font, AutoEllipsis = true,
+                _status = new Label { AccessibleName = (server.Name ?? "") + " 状态", Font = Ui.Font, AutoEllipsis = true, UseMnemonic = false,
                     TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
                 _connect = CreateAction("连接", 1);
                 _disconnect = CreateAction("断开", 2);
@@ -423,18 +448,31 @@ namespace Yunway.Client.Forms
                 _disconnect.Enabled = connected || connecting;
                 _connect.Cursor = _connect.Enabled ? Cursors.Hand : Cursors.Default;
                 _disconnect.Cursor = _disconnect.Enabled ? Cursors.Hand : Cursors.Default;
-                switch (state)
-                {
-                    case RdpState.Connected: _status.Text = "已连接"; break;
-                    case RdpState.Connecting: _status.Text = "连接中"; break;
-                    case RdpState.Disconnected: _status.Text = "已断开"; break;
-                    case RdpState.Error: _status.Text = "连接失败"; break;
-                    default: _status.Text = "未连接"; break;
-                }
-                if (!Server.HasCredential && !connected && !connecting) _status.Text = "未配置凭据";
-                _status.ForeColor = connected ? Color.FromArgb(19, 111, 69) : state == RdpState.Error ? Ui.ErrorColor : Ui.Muted;
-                _connect.AccessibleDescription = _disconnect.AccessibleDescription = _status.AccessibleDescription = _status.Text;
+                UpdateStatus();
                 Invalidate();
+            }
+
+            public void UpdateStatus()
+            {
+                string local;
+                switch (_state)
+                {
+                    case RdpState.Connected: local = string.IsNullOrEmpty(_currentUserName) ? "已连接" : _currentUserName + "（我）已连接"; break;
+                    case RdpState.Connecting: local = "连接中"; break;
+                    case RdpState.Disconnected: local = "已断开"; break;
+                    case RdpState.Error: local = "连接失败"; break;
+                    default: local = ""; break;
+                }
+                if (!Server.HasCredential && _state != RdpState.Connected && _state != RdpState.Connecting) local = "未配置凭据";
+                var others = Server.OtherConnectedUsers;
+                string peers = "";
+                if (others == null) peers = "同事连接状态未知";
+                else if (others.Length > 0) peers = string.Join("、", others) + " 已连接";
+                if (peers.Length > 0) local = local.Length == 0 ? peers : local + " · " + peers;
+                _status.Text = local.Length == 0 ? "未连接" : local;
+                _status.ForeColor = _state == RdpState.Error ? Ui.ErrorColor :
+                    _state == RdpState.Connected || others?.Length > 0 ? Color.FromArgb(19, 111, 69) : Ui.Muted;
+                _connect.AccessibleDescription = _disconnect.AccessibleDescription = _status.AccessibleDescription = _status.Text;
             }
 
             public void SetSelected(bool selected)
@@ -453,7 +491,8 @@ namespace Yunway.Client.Forms
                 int right = Math.Max(left, Width - Pixels(this, 6));
                 int actionWidth = Pixels(this, 82), actionHeight = Pixels(this, 32);
                 int connectLeft = Math.Max(left, right - 2 * actionWidth - Pixels(this, 8));
-                int statusLeft = Math.Max(left, connectLeft - Pixels(this, 125));
+                int statusWidth = Math.Max(Pixels(this, 125), Math.Min(Pixels(this, 360), (connectLeft - left) / 2));
+                int statusLeft = Math.Max(left, connectLeft - statusWidth);
                 int nameWidth = Math.Max(0, statusLeft - left - Pixels(this, 8));
                 int middle = Height / 2;
                 _name.SetBounds(left - Pixels(this, 2), middle - Pixels(this, 22), nameWidth, Pixels(this, 23));

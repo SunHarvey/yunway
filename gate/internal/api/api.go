@@ -25,10 +25,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"yunway/gate/internal/core"
+	"yunway/gate/internal/proxy"
 	"yunway/gate/internal/store"
 	"yunway/gate/internal/token"
 )
@@ -228,7 +230,8 @@ type serverItem struct {
 	HasCredential     bool   `json:"has_credential"`
 	CredentialVersion int    `json:"credential_version"`
 	// CredentialID 让客户端区分"版本号相同但换了一条凭据"的情况（例如从默认账号切换到专用账号）。
-	CredentialID string `json:"credential_id"`
+	CredentialID        string   `json:"credential_id"`
+	OtherConnectedUsers []string `json:"other_connected_users"`
 }
 
 type serversResp struct {
@@ -237,23 +240,73 @@ type serversResp struct {
 }
 
 func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
-	st := a.c.Store.Snapshot()
+	var online []proxy.OwnedSession
+	var known bool
+	if a.c.Proxy != nil {
+		var err error
+		online, err = a.c.Proxy.Sessions()
+		known = err == nil
+		if err != nil {
+			a.c.Log.Warn("读取在线连接失败", "err", err)
+		}
+	}
+	// 代理进程间查询可能需要等待，返回名单前使用当前登录状态和授权。
+	st, err := a.c.Store.ReadCurrent()
+	if err == nil {
+		err = store.CheckClientSession(st.UserByID(cu.user.ID), cu.claims.Session, cu.claims.Gen)
+	}
+	if err != nil {
+		writeSessionError(w, err)
+		return
+	}
+	granted := st.GrantedServers(cu.user.ID)
+	var others map[string][]string
+	if known {
+		others = connectedColleagues(st, cu.user.ID, granted, online)
+	}
 	resp := serversResp{
 		Servers: []serverItem{},
 		Client:  versionResp{LatestVersion: a.c.Cfg.Client.LatestVersion, DownloadURL: a.c.Cfg.Client.DownloadURL},
 	}
-	for _, s := range st.GrantedServers(cu.user.ID) {
+	for _, s := range granted {
 		host, _, err := net.SplitHostPort(s.Address)
 		if err != nil {
 			host = s.Address
 		}
-		it := serverItem{ID: s.ID, Name: s.Name, Host: host, Group: s.Group, Description: s.Description}
+		it := serverItem{ID: s.ID, Name: s.Name, Host: host, Group: s.Group, Description: s.Description, OtherConnectedUsers: others[s.ID]}
 		if cr := st.CredentialFor(s.ID, cu.user.ID); cr != nil {
 			it.HasCredential, it.CredentialVersion, it.CredentialID = true, cr.Version, cr.ID
 		}
 		resp.Servers = append(resp.Servers, it)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func connectedColleagues(st *store.State, viewer string, granted []*store.Server, online []proxy.OwnedSession) map[string][]string {
+	names := make(map[string][]string, len(granted))
+	for _, server := range granted {
+		names[server.ID] = []string{}
+	}
+	seen := make(map[[2]string]bool)
+	for _, session := range online {
+		key := [2]string{session.ServerID, session.UserID}
+		if _, allowed := names[session.ServerID]; !allowed || session.UserID == viewer || seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := session.Username
+		if user := st.UserByID(session.UserID); user != nil {
+			name = user.Username
+			if strings.TrimSpace(user.DisplayName) != "" {
+				name = user.DisplayName
+			}
+		}
+		names[session.ServerID] = append(names[session.ServerID], name)
+	}
+	for _, users := range names {
+		sort.Strings(users)
+	}
+	return names
 }
 
 // grantedServer 取路径中的服务器，并确认当前用户有权限。
