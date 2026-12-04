@@ -29,7 +29,7 @@ try {
         $open.Invoke($form,@($s.PSObject.BaseObject)).GetAwaiter().GetResult()
     }
     Assert ($tabs.TabCount -eq 3) '两台目标没有各自的标签'
-    $pageA=$tabs.TabPages[1]; $pageB=$tabs.TabPages[2]
+    $pageA=$tabs.PageAt(1); $pageB=$tabs.PageAt(2)
     $tabA=$pageA.Tag; $tabB=$pageB.Tag
     $body=$mainType.GetField('_content',$private).GetValue($form)
     Assert ($tabA.Parent -eq $body -and $tabB.Parent -eq $body) '桌面内容应在共享标题行下面显示'

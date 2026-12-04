@@ -1,154 +1,269 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace Yunway.Client.Forms
 {
-    /// <summary>保留原生标签页和焦点切换，只接管标签标题及关闭区。</summary>
-    internal sealed class SessionTabs : TabControl
+    // The strip owns only the headers. Live desktops stay in MainForm's content panel.
+    internal sealed class SessionTabs : ToolStrip
     {
-        private const string CloseHint = "断开并关闭此标签";
-        private readonly ToolTip _hint = new ToolTip();
-        private TabPage _pressedClose;
-        private int _hoverIndex = -1;
+        private const TextFormatFlags LabelFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        private readonly List<Entry> _entries = new List<Entry>();
+        private readonly ToolStripDropDownButton _more;
 
+        private sealed class Entry : ToolStripButton
+        {
+            public TabPage Page;
+            public ToolStripButton Close;
+            public readonly ToolStripMenuItem Choice = new ToolStripMenuItem();
+        }
+
+        public IEnumerable<TabPage> Pages => _entries.Select(entry => entry.Page);
+        public int TabCount => _entries.Count;
+        public TabPage PageAt(int index) => _entries[index].Page;
+        public int IndexOf(TabPage page) => _entries.FindIndex(entry => entry.Page == page);
+
+        private TabPage _selected;
+        public TabPage SelectedTab
+        {
+            get => _selected;
+            set
+            {
+                if (value == _selected || IndexOf(value) < 0) return;
+                _selected = value;
+                Parent?.PerformLayout();
+                SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+        public int SelectedIndex
+        {
+            get => IndexOf(_selected);
+            set => SelectedTab = PageAt(value);
+        }
+
+        public event EventHandler SelectedIndexChanged;
         public event Action<TabPage> CloseRequested;
+        public event Action<TabPage, Point> MenuRequested;
 
         public SessionTabs()
         {
-            DrawMode = TabDrawMode.OwnerDrawFixed;
-            SizeMode = TabSizeMode.Fixed;
-            SetHeaderSize();
+            Dock = DockStyle.None;
+            AutoSize = false;
+            CanOverflow = false;
+            GripStyle = ToolStripGripStyle.Hidden;
+            LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
+            Padding = Padding.Empty;
+            BackColor = Ui.Ice;
+            ForeColor = Ui.Ink;
+            Font = Ui.Font;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.PageTabList;
+            Renderer = new HeaderRenderer();
+            _more = new ToolStripDropDownButton { AutoSize = false, Available = false,
+                DisplayStyle = ToolStripItemDisplayStyle.Text, Margin = Padding.Empty,
+                AccessibleName = "切换会话", ToolTipText = "查看全部标签" };
+            Items.Add(_more);
+        }
+
+        public void AddPage(TabPage page)
+        {
+            var entry = new Entry { Page = page, AccessibleRole = AccessibleRole.PageTab };
+            ConfigureButton(entry, page);
+            int insert = Items.IndexOf(_more);
+            Items.Insert(insert, entry);
+            if (_entries.Count > 0)
+            {
+                entry.Close = new ToolStripButton { Text = "×" };
+                ConfigureButton(entry.Close, page);
+                Items.Insert(insert + 1, entry.Close);
+                entry.Close.Click += (s, e) => CloseRequested?.Invoke(page);
+            }
+            _entries.Add(entry);
+            entry.Click += (s, e) => SelectedTab = page;
+            entry.Choice.Click += (s, e) =>
+            {
+                _more.HideDropDown();
+                SelectedTab = page;
+            };
+            _more.DropDownItems.Add(entry.Choice);
+            page.TextChanged += OnTitleChanged;
+            UpdateTitle(entry);
+            if (_selected == null) SelectedTab = page;
+            else Parent?.PerformLayout();
+        }
+
+        private void ConfigureButton(ToolStripButton button, TabPage page)
+        {
+            button.AutoSize = false;
+            button.Margin = Padding.Empty;
+            button.DisplayStyle = ToolStripItemDisplayStyle.Text;
+            button.AutoToolTip = false;
+            button.MouseUp += (s, e) =>
+            {
+                if (page == PageAt(0)) return;
+                if (e.Button == MouseButtons.Middle) CloseRequested?.Invoke(page);
+                else if (e.Button == MouseButtons.Right)
+                    MenuRequested?.Invoke(page, PointToScreen(new Point(button.Bounds.X + e.X, button.Bounds.Y + e.Y)));
+            };
+        }
+
+        private void OnTitleChanged(object sender, EventArgs e)
+        {
+            var entry = _entries[IndexOf((TabPage)sender)];
+            UpdateTitle(entry);
+            Parent?.PerformLayout();
+        }
+
+        private static void UpdateTitle(Entry entry)
+        {
+            string title = entry.Page.Text;
+            entry.Text = title;
+            entry.Choice.Text = title.Replace("&", "&&");
+            entry.Choice.AccessibleName = title;
+            entry.AccessibleName = entry.ToolTipText = title;
+            if (entry.Close != null)
+                entry.Close.AccessibleName = entry.Close.ToolTipText = "断开并关闭 " + title;
+        }
+
+        public void RemovePage(TabPage page)
+        {
+            int i = IndexOf(page);
+            if (i < 0) return;
+            var entry = _entries[i];
+            page.TextChanged -= OnTitleChanged;
+            _entries.RemoveAt(i);
+            entry.Choice.Dispose();
+            entry.Close?.Dispose();
+            entry.Dispose();
+            if (page == _selected)
+            {
+                _selected = _entries.Count == 0 ? null : PageAt(Math.Min(i, _entries.Count - 1));
+                SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+            }
+            Parent?.PerformLayout();
+        }
+
+        private int MeasureTitle(Graphics graphics, string title)
+        {
+            return graphics == null ? TextRenderer.MeasureText(title, Font, Size.Empty, LabelFlags).Width
+                : TextRenderer.MeasureText(graphics, title, Font, Size.Empty, LabelFlags).Width;
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            SetHeaderSize();
+            Parent?.PerformLayout();
         }
 
-        private void SetHeaderSize()
+        protected override void OnFontChanged(EventArgs e)
         {
-            ItemSize = new Size(Pixels(176, DeviceDpi), Pixels(38, DeviceDpi));
+            base.OnFontChanged(e);
+            Parent?.PerformLayout();
         }
 
         protected override void OnDpiChangedAfterParent(EventArgs e)
         {
             base.OnDpiChangedAfterParent(e);
-            SetHeaderSize();
             Parent?.PerformLayout();
         }
 
-        private static int Pixels(int value, int dpi) { return (value * dpi + 48) / 96; }
-
-        public static Rectangle CloseBoundsFor(Rectangle bounds, int dpi)
+        // Called by WindowHeader after reserving the caption buttons and drag area.
+        public void FitWithin(int available, int height)
         {
-            int size = Pixels(30, dpi);
-            if (bounds.Width < size || bounds.Height < size) return Rectangle.Empty;
-            return new Rectangle(bounds.Right - size - Pixels(4, dpi), bounds.Top + (bounds.Height - size) / 2, size, size);
-        }
-
-        public Rectangle CloseBounds(int index)
-        {
-            // 首页固定在第一位，不提供关闭操作。
-            return index > 0 && index < TabCount ? CloseBoundsFor(GetTabRect(index), DeviceDpi) : Rectangle.Empty;
-        }
-
-        private int HitClose(Point point)
-        {
-            for (int i = 1; i < TabCount; i++)
-                if (CloseBounds(i).Contains(point)) return i;
-            return -1;
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            const int leftDown = 0x0201, leftUp = 0x0202, leftDouble = 0x0203, captureChanged = 0x0215, cancelMode = 0x001f;
-            if (m.Msg == leftDown || m.Msg == leftDouble || m.Msg == leftUp)
+            int gap = LogicalToDeviceUnits(3), padding = LogicalToDeviceUnits(14);
+            int closeWidth = LogicalToDeviceUnits(30), maxTitle = LogicalToDeviceUnits(164);
+            int itemHeight = Math.Min(height, LogicalToDeviceUnits(34));
+            var preferred = new int[_entries.Count];
+            int menuWidth;
+            using (var g = IsHandleCreated ? CreateGraphics() : null)
             {
-                int raw = m.LParam.ToInt32();
-                int hit = HitClose(new Point((short)raw, (short)(raw >> 16)));
-                if (m.Msg != leftUp && hit >= 0)
+                for (int i = 0; i < _entries.Count; i++)
                 {
-                    // 在原生标签收到按下消息前拦截：点后台 × 不应先选中后台页。
-                    _pressedClose = TabPages[hit];
-                    Capture = true;
-                    return;
+                    int text = MeasureTitle(g, _entries[i].Text);
+                    preferred[i] = Math.Min(maxTitle, text + padding) + gap + (i == 0 ? 0 : closeWidth);
                 }
-                if (m.Msg == leftUp && _pressedClose != null)
+                menuWidth = MeasureTitle(g, "+" + _entries.Count)
+                    + LogicalToDeviceUnits(22);
+            }
+            var widths = SessionTabLayout.Fit(preferred, SelectedIndex, available, menuWidth, closeWidth + padding + gap);
+            int hidden = widths.Count(width => width == 0);
+            SuspendLayout();
+            try
+            {
+                for (int i = 0; i < _entries.Count; i++)
                 {
-                    TabPage page = _pressedClose;
-                    _pressedClose = null;
-                    Capture = false;
-                    if (hit >= 0 && TabPages[hit] == page) CloseRequested?.Invoke(page);
-                    return;
+                    var entry = _entries[i];
+                    bool selected = entry.Page == _selected;
+                    entry.Checked = entry.Choice.Checked = selected;
+                    entry.ForeColor = selected ? Ui.Accent : Ui.Ink;
+                    entry.Available = widths[i] > 0;
+                    entry.Margin = new Padding(0, 0, entry.Close == null ? gap : 0, 0);
+                    entry.Size = new Size(Math.Max(0, widths[i] - gap - (entry.Close == null ? 0 : closeWidth)), itemHeight);
+                    if (entry.Close == null) continue;
+                    entry.Close.Checked = selected;
+                    entry.Close.ForeColor = Ui.Muted;
+                    entry.Close.Margin = new Padding(0, 0, gap, 0);
+                    entry.Close.Size = new Size(closeWidth, itemHeight);
+                    entry.Close.Available = entry.Available;
                 }
+                _more.Available = hidden > 0;
+                _more.Text = "+" + hidden;
+                _more.Size = new Size(Math.Min(available, menuWidth), itemHeight);
+                _more.AccessibleName = "切换会话，另有 " + hidden + " 个标签";
+                SetBounds(0, 0, widths.Sum() + (hidden > 0 ? _more.Width : 0), height);
             }
-            if (m.Msg == captureChanged || m.Msg == cancelMode) _pressedClose = null;
-            base.WndProc(ref m);
+            finally { ResumeLayout(true); }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        private sealed class HeaderRenderer : ToolStripProfessionalRenderer
         {
-            SetHoveredClose(HitClose(e.Location));
-            base.OnMouseMove(e);
-        }
+            public HeaderRenderer() { RoundedEdges = false; }
 
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            SetHoveredClose(-1);
-            base.OnMouseLeave(e);
-        }
-
-        private void SetHoveredClose(int index)
-        {
-            if (_hoverIndex == index) return;
-            _hoverIndex = index;
-            _hint.SetToolTip(this, index >= 0 ? CloseHint : string.Empty);
-            Invalidate();
-        }
-
-        protected override void OnDrawItem(DrawItemEventArgs e)
-        {
-            if (e.Index < 0 || e.Index >= TabCount) return;
-            var bounds = GetTabRect(e.Index);
-            var close = CloseBounds(e.Index);
-            var g = e.Graphics;
-            int dpi = DeviceDpi;
-            int pad = Pixels(12, dpi);
-            bool selected = e.Index == SelectedIndex;
-            g.FillRectangle(Brushes.White, e.Bounds);
-            if (selected)
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
             {
-                using (var brush = new SolidBrush(Ui.Accent))
-                    g.FillRectangle(brush, bounds.X + 2, bounds.Bottom - Pixels(3, dpi), bounds.Width - 4, Pixels(3, dpi));
+                if (e.ToolStrip is SessionTabs) e.Graphics.Clear(Ui.Ice);
+                else base.OnRenderToolStripBackground(e);
             }
-            var title = Rectangle.FromLTRB(bounds.Left + pad, bounds.Top,
-                close.IsEmpty ? bounds.Right - pad : close.Left - Pixels(3, dpi), bounds.Bottom - Pixels(2, dpi));
-            TextRenderer.DrawText(g, TabPages[e.Index].Text, Font, title, selected ? Ui.Accent : Ui.Ink,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
-                TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
-            if (!close.IsEmpty)
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
             {
-                if (_hoverIndex == e.Index)
-                    using (var brush = new SolidBrush(Ui.Ice)) g.FillRectangle(brush, close);
-                using (var pen = new Pen(_hoverIndex == e.Index ? Ui.Accent : Ui.Muted, Math.Max(1f, dpi / 96f)))
+                if (!(e.ToolStrip is SessionTabs)) base.OnRenderToolStripBorder(e);
+            }
+
+            protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
+            {
+                var button = (ToolStripButton)e.Item;
+                var bounds = new Rectangle(Point.Empty, button.Size);
+                Color fill = button.Selected ? Ui.Hover : button.Checked ? Color.White : Ui.Ice;
+                using (var brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, bounds);
+                if (button.Checked)
                 {
-                    int x = close.Left + close.Width / 2, y = close.Top + close.Height / 2, r = Pixels(4, dpi);
-                    g.DrawLine(pen, x - r, y - r, x + r, y + r);
-                    g.DrawLine(pen, x + r, y - r, x - r, y + r);
+                    int line = e.ToolStrip.LogicalToDeviceUnits(2);
+                    using (var accent = new SolidBrush(Ui.Accent))
+                        e.Graphics.FillRectangle(accent, 0, bounds.Height - line, bounds.Width, line);
                 }
             }
-            if (selected && Focused)
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
-                title.Inflate(-2, -Pixels(5, dpi));
-                ControlPaint.DrawFocusRectangle(g, title, Ui.Ink, Color.White);
+                if (e.Item is Entry)
+                    e.TextFormat = LabelFlags | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis;
+                base.OnRenderItemText(e);
             }
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _hint.Dispose();
+            if (disposing)
+            {
+                foreach (var entry in _entries)
+                {
+                    entry.Page.TextChanged -= OnTitleChanged;
+                    entry.Page.Dispose();
+                }
+            }
             base.Dispose(disposing);
         }
     }

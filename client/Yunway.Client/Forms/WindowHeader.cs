@@ -41,8 +41,6 @@ namespace Yunway.Client.Forms
             Controls.Add(_minimize);
             Controls.Add(_maximize);
             Controls.Add(close);
-            _tabs.ControlAdded += TabCountChanged;
-            _tabs.ControlRemoved += TabCountChanged;
             _window.Resize += WindowResized;
         }
 
@@ -71,20 +69,17 @@ namespace Yunway.Client.Forms
             _tips.SetToolTip(_maximize, _maximize.AccessibleName);
         }
 
-        private void TabCountChanged(object sender, ControlEventArgs e) => PerformLayout();
-
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            if (_minimize == null || _tabs == null) return;
-            int dragWidth = LogicalToDeviceUnits(72);
-            int headerWidth = _tabs.ItemSize.Width * _tabs.Controls.Count + LogicalToDeviceUnits(8);
-            _tabs.SetBounds(0, 0, Math.Min(headerWidth, Math.Max(0, _minimize.Left - dragWidth)), ClientSize.Height);
+            if (_minimize == null || _tabs.Parent != this) return;
+            int available = Math.Max(0, _minimize.Left - LogicalToDeviceUnits(64));
+            _tabs.FitWithin(available, ClientSize.Height);
         }
 
         protected override void WndProc(ref Message m)
         {
-            // 只有空白处命中这个 Panel。标签、滚动箭头和窗口按钮有各自的子窗口。
+            // 只有空白处命中这个 Panel。标签栏和窗口按钮有各自的子窗口。
             const int hitTest = 0x0084, captionDown = 0x00A1, captionDoubleClick = 0x00A3,
                 captionRightDown = 0x00A4, captionRightUp = 0x00A5;
             if (m.Msg == hitTest)
@@ -108,8 +103,6 @@ namespace Yunway.Client.Forms
         {
             if (disposing)
             {
-                _tabs.ControlAdded -= TabCountChanged;
-                _tabs.ControlRemoved -= TabCountChanged;
                 _window.Resize -= WindowResized;
                 _tips.Dispose();
             }
