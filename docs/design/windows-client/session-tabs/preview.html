@@ -1,0 +1,80 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>云栈 0.2.2 · 会话标签栏</title><style>:root{color-scheme:light}body{margin:0;padding:0 16px;background:white}.cursor-interaction{cursor:pointer}</style><body><div id="yw-compact-sessions" class="viz-dotted-background" aria-label="云栈会话顶栏交互示意">
+  <div class="yw-window">
+    <div class="yw-head"><div class="yw-strip" aria-label="会话标签"></div><div class="yw-caption" aria-hidden="true"><span>−</span><span>□</span><span>×</span></div></div>
+    <div class="yw-menu" aria-label="全部标签" hidden></div>
+  </div>
+</div>
+<style>
+#yw-compact-sessions{padding:20px 0;font:13px "Microsoft YaHei UI","Segoe UI",sans-serif;color:light-dark(#143252,#dceafa)}
+#yw-compact-sessions .yw-window{background:light-dark(#e8f4ff,#203047);border:1px solid light-dark(#bfd4e5,#3d516a);border-radius:6px;overflow:hidden}
+#yw-compact-sessions .yw-head{display:flex;align-items:center;padding:3px 0 3px 4px;min-height:38px;gap:20px}
+#yw-compact-sessions .yw-strip{display:flex;align-items:center;gap:3px;flex:1;min-width:0}
+#yw-compact-sessions button{font:inherit;color:inherit;border:0;background:transparent;white-space:nowrap}
+#yw-compact-sessions .yw-tab{height:34px;box-sizing:border-box;flex:none;min-width:0;display:flex;align-items:stretch;border-bottom:2px solid transparent}
+#yw-compact-sessions .yw-tab.active{color:light-dark(#1660c2,#9ac6ff);background:light-dark(#fff,#2d4056);border-bottom-color:light-dark(#1660c2,#91bcff)}
+#yw-compact-sessions .yw-tab button:first-child{padding:0 7px;overflow:hidden;text-overflow:ellipsis;flex:1}
+#yw-compact-sessions .yw-mark{font-size:9px;margin-right:4px}
+#yw-compact-sessions .yw-close{min-width:30px;font-size:15px;opacity:.74}
+#yw-compact-sessions .yw-more{height:34px;color:light-dark(#20456b,#d5e5f7)}
+#yw-compact-sessions button:hover{background:light-dark(#d3e8fb,#344e6b)}
+#yw-compact-sessions .yw-caption{display:flex;gap:16px;align-items:center;padding:0 10px;color:light-dark(#546574,#bfccda);font-size:16px}
+#yw-compact-sessions .yw-menu{max-width:100%;box-sizing:border-box;margin:0 0 6px auto;width:205px;padding:4px;background:light-dark(#fff,#2d4056);border:1px solid light-dark(#c9d4dc,#4a5d6e)}
+#yw-compact-sessions .yw-menu button{display:block;text-align:left;width:100%;padding:5px 8px}
+#yw-compact-sessions .yw-menu button span{display:inline-block;width:19px}
+#yw-compact-sessions button:focus-visible{outline:2px solid light-dark(#1660c2,#91bcff);outline-offset:-2px}
+@media(max-width:410px){#yw-compact-sessions .yw-head{gap:8px}#yw-compact-sessions .yw-caption{gap:7px;padding:0 6px}}
+</style>
+<script>
+(() => {
+ const root=document.getElementById('yw-compact-sessions'), strip=root.querySelector('.yw-strip'), menu=root.querySelector('.yw-menu');
+ const original=['我的服务器','Airclub','aliennana','Aliennana_JP','BarudanGolf','Blee','Acebirdie','Tourpro','Windows-02'];
+ let names=original.slice(), active='Airclub', open=false;
+ const ctx=document.createElement('canvas').getContext('2d');
+ function restore(state){
+   const data=state?.privateContent;
+   if(!data || !Array.isArray(data.names)) return;
+   names=original.filter(n=>n===original[0] || data.names.includes(n));
+   active=names.includes(data.active)?data.active:names[0];
+ }
+ function save(){window.openai?.setWidgetState?.({privateContent:{names:[...names],active}})?.catch(()=>{});}
+ function button(text,label,action){
+   const b=document.createElement('button');b.type='button';b.className='cursor-interaction';b.textContent=text;b.setAttribute('aria-label',label);b.onclick=action;return b;
+ }
+ function select(name){active=name;open=false;render();save();}
+ function remove(name){
+   const i=names.indexOf(name);names.splice(i,1);
+   if(active===name)active=names[Math.min(i,names.length-1)];
+   open=false;render();save();
+ }
+ function render(){
+   ctx.font=getComputedStyle(root).font || '13px sans-serif';
+   const room=strip.clientWidth, widths=names.map((n,i)=>Math.ceil(ctx.measureText(n).width)+20+(i?43:0));
+   const ids=new Set(names.map((_,i)=>i)), selected=names.indexOf(active), menuWidth=48;
+   if(widths.reduce((a,b)=>a+b,0)>room){
+     ids.clear();let left=Math.max(0,room-menuWidth);
+     if(selected && left>=widths[0]+50){ids.add(0);left-=widths[0];}
+     if(left>=50){ids.add(selected);widths[selected]=Math.min(widths[selected],left);left-=widths[selected];}
+     for(let i=0;i<names.length;i++){if(ids.has(i))continue;if(widths[i]>left)break;ids.add(i);left-=widths[i];}
+   }
+   strip.replaceChildren();menu.replaceChildren();
+   names.forEach((n,i)=>{
+     if(ids.has(i)){
+       const group=document.createElement('div');group.className='yw-tab'+(n===active?' active':'');group.style.width=(widths[i]-3)+'px';
+       const title=button(n,n,()=>select(n));title.dataset.tooltip=n;title.setAttribute('aria-pressed',String(n===active));
+       if(i){const dot=document.createElement('span');dot.className='yw-mark';dot.textContent='●';title.prepend(dot);}
+       group.append(title);if(i){const close=button('×','关闭 '+n,()=>remove(n));close.classList.add('yw-close');group.append(close);}strip.append(group);
+     }
+     const item=button(n,n,()=>select(n)), check=document.createElement('span');check.textContent=n===active?'✓':'';item.prepend(check);menu.append(item);
+   });
+   const hidden=names.length-ids.size;if(!hidden)open=false;
+   if(hidden){const more=button('+'+hidden+' ▾','切换会话，另有 '+hidden+' 个标签',()=>{open=!open;render();if(open)menu.querySelector('button').focus();else strip.querySelector('.yw-more').focus();});
+     more.classList.add('yw-more');more.setAttribute('aria-expanded',String(open));strip.append(more);}
+   menu.hidden=!open;
+ }
+ restore(window.openai?.widgetState);render();
+ new ResizeObserver(render).observe(strip);
+ window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState){restore(e.detail.globals.widgetState);render();}});
+ root.addEventListener('keydown',e=>{if(e.key==='Escape'&&open){open=false;render();strip.querySelector('.yw-more')?.focus();}});
+})();
+</script>
+</body></html>

@@ -2,6 +2,8 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Threading.Tasks;
+using CancellationToken = System.Threading.CancellationToken;
+using CancellationTokenSource = System.Threading.CancellationTokenSource;
 using System.Windows.Forms;
 using AxMSTSCLib;
 using MSTSCLib;
@@ -35,6 +37,7 @@ namespace Yunway.Client.Rdp
         private const int PerfEnableDesktopComposition = 0x100;
 
         private const int MaxAutoReconnect = 5;
+        private readonly TimeSpan _initialConnectBudget = TimeSpan.FromSeconds(90);
         private const int ForwarderTimeoutMs = 15000;
 
         private readonly ServerItem _server;
@@ -55,6 +58,7 @@ namespace Yunway.Client.Rdp
         private bool _connectInFlight;
         private long _attempt;
         private int _reconnectAttempts;
+        private CancellationTokenSource _initialConnectCancellation;
         private bool _autoReconnecting;   // 正处在网络中断后的自动重连过程中（直到重新登录成功或放弃）
         private bool _disposed;
         private Size _reportedDesktopSize;
@@ -98,7 +102,11 @@ namespace Yunway.Client.Rdp
             };
             _connectButton = Ui.Button("连接", true);
             _connectButton.MinimumSize = new Size(130, 36);
-            _connectButton.Click += async (s, e) => await ConnectAsync();
+            _connectButton.Click += async (s, e) =>
+            {
+                if (State == RdpState.Connecting) Disconnect(false);
+                else await ConnectAsync();
+            };
             var buttonRow = new Panel { Dock = DockStyle.Bottom, Height = 120 };
             buttonRow.Controls.Add(_connectButton);
             buttonRow.Resize += (s, e) => _connectButton.Location = new Point((buttonRow.Width - _connectButton.Width) / 2, 10);
@@ -179,6 +187,9 @@ namespace Yunway.Client.Rdp
             _reconnectAttempts = 0;
             _autoReconnecting = false;
             _credRetried = false;
+            _initialConnectCancellation = new CancellationTokenSource();
+            _ = WatchInitialBudgetAsync(_initialConnectCancellation, _attempt);
+            _initialConnectCancellation.CancelAfter(_initialConnectBudget);
             return DoConnectAsync(false);
         }
 
@@ -188,43 +199,52 @@ namespace Yunway.Client.Rdp
             var attempt = _attempt;
             _connectInFlight = true;
             IdleDisconnected = false;
+            var cancellationToken = _initialConnectCancellation?.Token ?? CancellationToken.None;
+            if (cancellationToken.IsCancellationRequested) { _connectInFlight = false; return; }
+            var phase = "https_credential";
             SetState(RdpState.Connecting, "正在获取连接授权…");
             try
             {
-                var cred = await _sync.GetCredentialAsync(_server.Id, forceCredRefresh);
-                if (!IsCurrentAttempt(attempt)) return;
-                var conn = await _api.ConnectAsync(_server.Id);
-                if (!IsCurrentAttempt(attempt)) return;
+                var cred = await _sync.GetCredentialAsync(_server.Id, forceCredRefresh, cancellationToken);
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested) return;
+                phase = "https_connect";
+                var conn = await _api.ConnectAsync(_server.Id, cancellationToken);
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested) return;
                 CloseForwarder();
                 SetState(RdpState.Connecting, "正在和 Gate 建立加密连接…");
-                var fwd = await TlsForwarder.StartAsync(conn.Host, conn.Port, conn.TlsSha256, ForwarderTimeoutMs);
-                if (!IsCurrentAttempt(attempt))
+                phase = "gate_transport";
+                var fwd = await TlsForwarder.StartAsync(conn.Host, conn.Port, conn.TlsSha256, ForwarderTimeoutMs, cancellationToken);
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested)
                 {
                     fwd.Dispose();
                     return;
                 }
                 _forwarder = fwd;
+                phase = "rdp_control";
                 Configure(cred, conn, fwd.LocalPort);
                 SetState(RdpState.Connecting, "正在连接 " + _server.Name + "…");
-                Log.Write("连接 " + _server.Name + " 经 " + conn.Host + ":" + conn.Port + "（TLS，本机端口 " + fwd.LocalPort +
-                    "），Windows 账号 " + cred.Username);
+                Log.Write("RDP 开始 server=" + _server.Name + " phase=" + phase + " attempt=" + (_reconnectAttempts + 1));
                 _rdp.Connect();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // 到期提示或主动取消由预算监视器、Disconnect 负责。
             }
             catch (TlsForwarderException ex)
             {
-                if (!IsCurrentAttempt(attempt)) return;
-                Log.Write("连接 " + _server.Name + " 失败（加密通道）: " + ex.Message + (ex.InnerException == null ? "" : " / " + ex.InnerException.Message));
-                if (ex.NetworkError && _autoReconnecting && ScheduleReconnect())
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested) return;
+                LogConnectFailure(ex.Phase, ex.CertificateRejected ? "certificate_rejected" : ex.NetworkError ? "network" : "transport_rejected");
+                if (ex.NetworkError && !ex.CertificateRejected && ScheduleReconnect(ex.Phase))
                     return;
                 _autoReconnecting = false;
                 SetState(RdpState.Error, ex.Message);
             }
             catch (ApiException ex)
             {
-                if (!IsCurrentAttempt(attempt)) return;
-                Log.Write("连接 " + _server.Name + " 失败: " + ex.Code + " " + ex.Message);
-                // 自动重连时 Gate 暂时连不上（网络还没恢复、Gate 正在重启），继续按退避时间重试。
-                if (_autoReconnecting && (ex.StatusCode == 0 || ex.StatusCode >= 500) && ScheduleReconnect())
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested) return;
+                LogConnectFailure(phase, "http_" + ex.StatusCode + ":" + ex.Code);
+                if (((ex.StatusCode == 0 && (ex.Code == "timeout" || ex.Code == "network")) || ex.StatusCode == 502 || ex.StatusCode == 503 || ex.StatusCode == 504
+                    || (_autoReconnecting && ex.StatusCode >= 500)) && ScheduleReconnect(phase))
                     return;
                 _autoReconnecting = false;
                 if (ex.Code == "no_credential")
@@ -240,8 +260,8 @@ namespace Yunway.Client.Rdp
             }
             catch (Exception ex)
             {
-                if (!IsCurrentAttempt(attempt)) return;
-                Log.Write("连接 " + _server.Name + " 异常: " + ex);
+                if (!IsCurrentAttempt(attempt) || cancellationToken.IsCancellationRequested) return;
+                LogConnectFailure(phase, ex.GetType().Name);
                 SetState(RdpState.Error, "连接失败：" + ex.Message);
             }
             finally
@@ -349,6 +369,7 @@ namespace Yunway.Client.Rdp
         public void Disconnect(bool idle)
         {
             _attempt++;
+            StopInitialBudget();
             _userDisconnect = true;
             _connectInFlight = false;
             _autoReconnecting = false;
@@ -405,7 +426,7 @@ namespace Yunway.Client.Rdp
 
         private void Rdp_OnLoginComplete(object sender, EventArgs e)
         {
-            if (!IsCurrentControl(sender)) return;
+            if (!IsCurrentControl(sender) || _initialConnectCancellation?.IsCancellationRequested == true) return;
             _loginComplete = true;
             _reconnectAttempts = 0;
             _autoReconnecting = false;
@@ -446,12 +467,15 @@ namespace Yunway.Client.Rdp
                 _credRetried = true;
                 _sync.ForgetCredential(_server.Id);
                 SetState(RdpState.Connecting, "Windows 密码可能已更新，正在重新同步账号…");
-                RetryLater(TimeSpan.FromMilliseconds(500), true);
+                RetryLater(TimeSpan.FromMilliseconds(500), true, _attempt);
                 return;
             }
             // 已登录的会话因网络中断断开，或者自动重连的这一次又因网络失败，领新令牌再试。
-            if ((wasLoggedIn || _autoReconnecting) && DisconnectReasons.IsNetworkError(reason) && ScheduleReconnect())
-                return;
+            if ((wasLoggedIn || _autoReconnecting) && DisconnectReasons.IsNetworkError(reason))
+            {
+                _autoReconnecting = true;
+                if (ScheduleReconnect("rdp_control")) return;
+            }
             _autoReconnecting = false;
             switch (reason)
             {
@@ -481,27 +505,52 @@ namespace Yunway.Client.Rdp
             SetState(RdpState.Error, msg + "\n（错误代码 " + reason + "）");
         }
 
-        /// <summary>安排下一次自动重连（等待时间 2、4、8、16、30 秒）。次数用完或关闭了自动重连时返回 false。</summary>
-        private bool ScheduleReconnect()
+        private void LogConnectFailure(string phase, string result)
         {
-            if (!_settings.AutoReconnect || _reconnectAttempts >= MaxAutoReconnect)
-            {
-                _autoReconnecting = false;
-                return false;
-            }
-            _autoReconnecting = true;
+            Log.Write("RDP 连接失败 server=" + _server.Name + " phase=" + phase + " attempt=" + (_reconnectAttempts + 1) + " result=" + result);
+        }
+
+        private async Task WatchInitialBudgetAsync(CancellationTokenSource budget, long attempt)
+        {
+            try { await Task.Delay(System.Threading.Timeout.Infinite, budget.Token); }
+            catch (OperationCanceledException) { }
+            if (!ReferenceEquals(_initialConnectCancellation, budget) || !IsCurrentAttempt(attempt)) return;
+            LogConnectFailure("initial_budget", "deadline_exceeded");
+            Disconnect(false);
+            SetState(RdpState.Error, "连接已达到本轮总时限，请检查网络后重新连接。");
+        }
+
+        private void StopInitialBudget()
+        {
+            var budget = _initialConnectCancellation;
+            _initialConnectCancellation = null;
+            if (budget == null) return;
+            budget.Cancel();
+            budget.Dispose();
+        }
+
+        /// <summary>首次建连和已登录后的网络断开均最多重试五次。</summary>
+        private bool ScheduleReconnect(string phase)
+        {
+            const int limit = MaxAutoReconnect;
+            if (!_settings.AutoReconnect || _reconnectAttempts >= limit || _initialConnectCancellation?.IsCancellationRequested == true) return false;
             _reconnectAttempts++;
             int seconds = Math.Min(30, 1 << _reconnectAttempts);
-            SetState(RdpState.Connecting, string.Format("网络中断，{0} 秒后第 {1} 次自动重连…", seconds, _reconnectAttempts));
-            RetryLater(TimeSpan.FromSeconds(seconds), false);
+            Log.Write("RDP 安排重试 server=" + _server.Name + " phase=" + phase + " retry=" + _reconnectAttempts + "/" + limit + " delay_seconds=" + seconds);
+            var attempt = _attempt;
+            SetState(RdpState.Connecting, string.Format("{0}，{1} 秒后自动{2}（{3}/{4}）…",
+                _autoReconnecting ? "网络中断" : "连接暂时失败", seconds,
+                _autoReconnecting ? "重连" : "重试", _reconnectAttempts, limit));
+            RetryLater(TimeSpan.FromSeconds(seconds), false, attempt);
             return true;
         }
 
-        private async void RetryLater(TimeSpan delay, bool forceCredRefresh)
+        private async void RetryLater(TimeSpan delay, bool forceCredRefresh, long attempt)
         {
-            var attempt = _attempt;
-            await Task.Delay(delay);
-            if (!IsCurrentAttempt(attempt) || RdpConnected) return;
+            var cancellationToken = _initialConnectCancellation?.Token ?? CancellationToken.None;
+            try { await Task.Delay(delay, cancellationToken); }
+            catch (OperationCanceledException) { return; }
+            if (!IsCurrentAttempt(attempt) || RdpConnected || cancellationToken.IsCancellationRequested) return;
             await DoConnectAsync(forceCredRefresh);
         }
 
@@ -515,13 +564,14 @@ namespace Yunway.Client.Rdp
                 BeginInvoke(new Action(() => SetState(state, text)));
                 return;
             }
+            if (state != RdpState.Connecting) StopInitialBudget();
             State = state;
             StatusText = text;
             bool showOverlay = state != RdpState.Connected;
             _statusLabel.Text = text;
             _statusLabel.ForeColor = state == RdpState.Error ? Ui.ErrorColor : Ui.Ink;
-            _connectButton.Visible = state == RdpState.Idle || state == RdpState.Disconnected || state == RdpState.Error;
-            _connectButton.Text = state == RdpState.Idle ? "连接" : "重新连接";
+            _connectButton.Visible = state != RdpState.Connected;
+            _connectButton.Text = state == RdpState.Connecting ? "取消连接" : state == RdpState.Idle ? "连接" : "重新连接";
             _overlay.Visible = showOverlay;
             if (showOverlay) _overlay.BringToFront();
             else _rdp?.BringToFront();
@@ -584,6 +634,7 @@ namespace Yunway.Client.Rdp
             if (disposing && !_disposed)
             {
                 _disposed = true;
+                StopInitialBudget();
                 _resizeTimer.Dispose();
                 ReleaseRdpControl();
                 CloseForwarder();

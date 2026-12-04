@@ -108,10 +108,14 @@ namespace Yunway.Client.Forms
             _content.Controls.Add(_workspace);
             _tabs = new SessionTabs { AccessibleName = "会话标签" };
             _tabs.CloseRequested += CloseTab;
-            _tabs.TabPages.Add(_home);
+            _tabs.AddPage(_home);
             _tabs.SelectedIndexChanged += OnTabChanged;
-            _tabs.MouseUp += OnTabsMouseUp;
             _tabMenu = new ContextMenuStrip();
+            _tabs.MenuRequested += (page, location) =>
+            {
+                _tabMenu.Tag = page;
+                _tabMenu.Show(location);
+            };
             _tabMenu.Items.Add("重新连接", null, async (s, e) => { var t = TabFromMenu(); if (t != null) await t.ConnectAsync(); });
             _tabMenu.Items.Add("断开", null, (s, e) => { var t = TabFromMenu(); if (t != null) t.Disconnect(false); });
             _tabMenu.Items.Add("全屏", null, (s, e) => { var t = TabFromMenu(); if (t != null) t.ToggleFullScreen(); });
@@ -350,7 +354,7 @@ namespace Yunway.Client.Forms
 
         private TabPage FindServerTab(string serverId)
         {
-            return _tabs.TabPages.Cast<TabPage>().FirstOrDefault(page => TabOf(page)?.Server.Id == serverId);
+            return _tabs.Pages.FirstOrDefault(page => TabOf(page)?.Server.Id == serverId);
         }
 
         private bool CanUseWorkspace => !_closing && !_sessionReplaced && !_locked && !_reloginShowing;
@@ -385,7 +389,7 @@ namespace Yunway.Client.Forms
                 tab.Visible = false;
                 page.Tag = tab;
                 _content.Controls.Add(tab);
-                _tabs.TabPages.Add(page);
+                _tabs.AddPage(page);
             }
             _tabs.SelectedTab = page;
             if (tab.State != RdpState.Connected && tab.State != RdpState.Connecting) await tab.ConnectAsync();
@@ -425,7 +429,7 @@ namespace Yunway.Client.Forms
                 _rail.SelectPage(_tabs.SelectedTab == _home ? Destination.Home : (Destination?)null);
             }
             var cur = CurrentTab();
-            foreach (TabPage p in _tabs.TabPages)
+            foreach (TabPage p in _tabs.Pages)
             {
                 var t = TabOf(p);
                 if (t == null) continue;
@@ -445,29 +449,9 @@ namespace Yunway.Client.Forms
             }
         }
 
-        private void OnTabsMouseUp(object sender, MouseEventArgs e)
-        {
-            for (int i = 0; i < _tabs.TabCount; i++)
-            {
-                if (!_tabs.GetTabRect(i).Contains(e.Location)) continue;
-                var page = _tabs.TabPages[i];
-                if (page == _home) return;
-                if (e.Button == MouseButtons.Middle)
-                {
-                    CloseTab(page);
-                }
-                else if (e.Button == MouseButtons.Right)
-                {
-                    _tabMenu.Tag = page;
-                    _tabMenu.Show(_tabs, e.Location);
-                }
-                return;
-            }
-        }
-
         private void CloseTab(TabPage page)
         {
-            if (page == null || page == _home || !_tabs.TabPages.Contains(page)) return;
+            if (page == null || page == _home || _tabs.IndexOf(page) < 0) return;
             var t = TabOf(page);
             if (t != null && t.State == RdpState.Connected &&
                 !Ui.Confirm(this, "断开并关闭「" + t.Server.Name + "」吗？\nWindows 会话和正在运行的程序将保留。", true))
@@ -475,9 +459,9 @@ namespace Yunway.Client.Forms
 
             // 移除后台页时保留同一个前台页，不让原生控件的过渡选中触发重连或改变 RDP 焦点。
             var before = _tabs.SelectedTab;
-            int index = _tabs.TabPages.IndexOf(page);
+            int index = _tabs.IndexOf(page);
             var next = before != page ? before : _tabs.TabCount == 2 ? _home :
-                _tabs.TabPages[index == _tabs.TabCount - 1 ? index - 1 : index + 1];
+                _tabs.PageAt(index == _tabs.TabCount - 1 ? index - 1 : index + 1);
             _removingTab = true;
             try
             {
@@ -525,7 +509,7 @@ namespace Yunway.Client.Forms
             if (_settings.BackgroundDisconnectMinutes <= 0) return;
             var limit = TimeSpan.FromMinutes(_settings.BackgroundDisconnectMinutes);
             var now = DateTime.Now;
-            foreach (TabPage p in _tabs.TabPages)
+            foreach (TabPage p in _tabs.Pages)
             {
                 var t = TabOf(p);
                 if (t == null || t.State != RdpState.Connected) continue;
@@ -551,7 +535,7 @@ namespace Yunway.Client.Forms
             _shell.Visible = false;
             try
             {
-                foreach (TabPage page in _tabs.TabPages)
+                foreach (TabPage page in _tabs.Pages)
                 {
                     var tab = TabOf(page);
                     // 任一 ActiveX 可能有独立全屏窗口；先把它收回到隐藏的工作区。
@@ -661,14 +645,14 @@ namespace Yunway.Client.Forms
 
         private void RemoveSessionPage(TabPage page)
         {
-            _tabs.TabPages.Remove(page);
+            _tabs.RemovePage(page);
             TabOf(page)?.Dispose();
             page.Dispose();
         }
 
         private void CloseAllTabs()
         {
-            foreach (var p in _tabs.TabPages.Cast<TabPage>().ToList())
+            foreach (var p in _tabs.Pages.ToList())
             {
                 if (p == _home) continue;
                 RemoveSessionPage(p);
@@ -677,7 +661,7 @@ namespace Yunway.Client.Forms
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            int connected = _tabs.TabPages.Cast<TabPage>().Select(TabOf).Count(t => t != null && t.State == RdpState.Connected);
+            int connected = _tabs.Pages.Select(TabOf).Count(t => t != null && t.State == RdpState.Connected);
             if (!_forceClose && connected > 0 && e.CloseReason == CloseReason.UserClosing &&
                 !Ui.Confirm(this, string.Format("还有 {0} 个远程桌面连接，退出云栈会全部断开（Windows 上的程序会保留）。确定退出吗？", connected)))
             {

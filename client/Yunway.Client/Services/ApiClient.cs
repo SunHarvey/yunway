@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Yunway.Client.Models;
 
@@ -98,14 +99,16 @@ namespace Yunway.Client.Services
         }
 
         public Task<CredentialResponse> GetCredentialAsync(string serverId)
-        {
-            return SendAsync<CredentialResponse>(HttpMethod.Get, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/credential", null, true);
-        }
+            => GetCredentialAsync(serverId, CancellationToken.None);
+
+        internal Task<CredentialResponse> GetCredentialAsync(string serverId, CancellationToken cancellationToken)
+            => SendAsync<CredentialResponse>(HttpMethod.Get, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/credential", null, true, cancellationToken);
 
         public Task<ConnectResponse> ConnectAsync(string serverId)
-        {
-            return SendAsync<ConnectResponse>(HttpMethod.Post, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/connect", null, true);
-        }
+            => ConnectAsync(serverId, CancellationToken.None);
+
+        internal Task<ConnectResponse> ConnectAsync(string serverId, CancellationToken cancellationToken)
+            => SendAsync<ConnectResponse>(HttpMethod.Post, "api/v1/servers/" + Uri.EscapeDataString(serverId) + "/connect", null, true, cancellationToken);
 
         public async Task LogoutAsync()
         {
@@ -121,8 +124,10 @@ namespace Yunway.Client.Services
             AccessToken = null;
         }
 
-        private async Task<T> SendAsync<T>(HttpMethod method, string path, object body, bool auth) where T : class
+        private async Task<T> SendAsync<T>(HttpMethod method, string path, object body, bool auth,
+            CancellationToken cancellationToken = default(CancellationToken)) where T : class
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using (var req = new HttpRequestMessage(method, path))
             {
                 string bearer = auth ? AccessToken : null;
@@ -139,20 +144,31 @@ namespace Yunway.Client.Services
                 HttpResponseMessage resp;
                 try
                 {
-                    resp = await _http.SendAsync(req).ConfigureAwait(false);
+                    resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TaskCanceledException)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     throw new ApiException(0, "timeout", "连接服务器超时，请检查网络");
                 }
                 catch (HttpRequestException ex)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // HttpClient wraps HTTPS certificate and protocol failures as request errors too.
+                    for (Exception cause = ex; cause != null; cause = cause.InnerException)
+                    {
+                        var web = cause as WebException;
+                        if (cause is System.Security.Authentication.AuthenticationException ||
+                            (web != null && (web.Status == WebExceptionStatus.TrustFailure || web.Status == WebExceptionStatus.SecureChannelFailure)))
+                            throw new ApiException(0, "https_tls_rejected", "Gate 的 HTTPS 证书或 TLS 验证失败，请联系管理员。");
+                    }
                     var inner = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                     throw new ApiException(0, "network", "无法连接服务器：" + inner);
                 }
                 using (resp)
                 {
                     var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
                     int status = (int)resp.StatusCode;
                     if (status >= 200 && status < 300)
                     {

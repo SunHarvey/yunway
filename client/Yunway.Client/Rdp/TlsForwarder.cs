@@ -50,55 +50,70 @@ namespace Yunway.Client.Rdp
         /// 连接 Gate 的代理端口并完成 TLS 握手（证书指纹必须等于 expectedSha256），然后在本机开一个端口等控件来连。
         /// 失败时抛出 TlsForwarderException。
         /// </summary>
-        public static async Task<TlsForwarder> StartAsync(string host, int port, string expectedSha256, int timeoutMs)
+        public static Task<TlsForwarder> StartAsync(string host, int port, string expectedSha256, int timeoutMs)
+            => StartAsync(host, port, expectedSha256, timeoutMs, CancellationToken.None);
+
+        internal static async Task<TlsForwarder> StartAsync(string host, int port, string expectedSha256, int timeoutMs,
+            CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(expectedSha256))
-                throw new TlsForwarderException("Gate 没有提供代理端口的证书指纹，可能是 Gate 版本太旧，请联系管理员升级。", false, false, null);
+                throw new TlsForwarderException("Gate 没有提供代理端口的证书指纹，可能是 Gate 版本太旧，请联系管理员升级。", false, false, null, "gate_tls");
 
             var gate = new TcpClient { NoDelay = true };
             SslStream tls = null;
             string actual = null;
-            try
+            string phase = "gate_tcp";
+            // 旧版 .NET Framework 的 TCP/TLS API 没有取消参数，用关闭套接字结束连接。
+            using (cancellationToken.Register(gate.Close))
             {
-                var timer = Stopwatch.StartNew();
-                var connect = gate.ConnectAsync(host, port);
-                if (await Task.WhenAny(connect, Task.Delay(timeoutMs)).ConfigureAwait(false) != connect)
-                    throw new TlsForwarderException("连接 Gate 代理端口 " + host + ":" + port + " 超时。", true, false, null);
-                await connect.ConfigureAwait(false);
-                long connectMs = timer.ElapsedMilliseconds;
-                timer.Restart();
-
-                tls = new SslStream(gate.GetStream(), false, (sender, cert, chain, errors) =>
+                try
                 {
-                    actual = cert == null ? "" : Sha256Hex(cert.GetRawCertData());
-                    return string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase);
-                });
-                var auth = AuthenticateAsync(tls, host);
-                if (await Task.WhenAny(auth, Task.Delay(timeoutMs)).ConfigureAwait(false) != auth)
-                    throw new TlsForwarderException("和 Gate 建立加密连接超时。", true, false, null);
-                await auth.ConfigureAwait(false);
-                Log.Write("Gate 建连 TCP（含地址解析）" + connectMs + " ms，TLS 握手 " + timer.ElapsedMilliseconds + " ms");
+                    var timer = Stopwatch.StartNew();
+                    var connect = gate.ConnectAsync(host, port);
+                    if (await Task.WhenAny(connect, Task.Delay(timeoutMs, cancellationToken)).ConfigureAwait(false) != connect)
+                        throw new TlsForwarderException("连接 Gate 代理端口 " + host + ":" + port + " 超时。", true, false, null, phase);
+                    await connect.ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    long connectMs = timer.ElapsedMilliseconds;
+                    timer.Restart();
 
-                var listener = new TcpListener(IPAddress.Loopback, 0);
-                listener.Start(1);
-                var f = new TlsForwarder(gate, tls, listener);
-                _ = Task.Run(() => f.RunAsync());
-                return f;
-            }
-            catch (Exception ex)
-            {
-                if (tls != null) tls.Dispose();
-                gate.Close();
-                if (ex is TlsForwarderException) throw;
-                if (actual != null && !string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                    throw new TlsForwarderException(
-                        "Gate 代理端口出示的证书和 Gate 接口给出的不一致，可能有人在网络中间拦截，已停止连接。\n" +
-                        "请换一个网络再试；如果一直这样，请联系管理员。", false, true, ex);
-                if (ex is SocketException || ex is IOException || ex is ObjectDisposedException)
-                    throw new TlsForwarderException("连不上 Gate 的代理端口 " + host + ":" + port + "（" + ex.Message + "）", true, false, ex);
-                if (ex is AuthenticationException)
-                    throw new TlsForwarderException("和 Gate 建立加密连接失败：" + ex.Message, false, false, ex);
-                throw;
+                    phase = "gate_tls";
+                    tls = new SslStream(gate.GetStream(), false, (sender, cert, chain, errors) =>
+                    {
+                        actual = cert == null ? "" : Sha256Hex(cert.GetRawCertData());
+                        return string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase);
+                    });
+                    var auth = AuthenticateAsync(tls, host);
+                    if (await Task.WhenAny(auth, Task.Delay(timeoutMs, cancellationToken)).ConfigureAwait(false) != auth)
+                        throw new TlsForwarderException("和 Gate 建立加密连接超时。", true, false, null, phase);
+                    await auth.ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Log.Write("Gate 建连 TCP（含地址解析）" + connectMs + " ms，TLS 握手 " + timer.ElapsedMilliseconds + " ms");
+
+                    var listener = new TcpListener(IPAddress.Loopback, 0);
+                    listener.Start(1);
+                    var f = new TlsForwarder(gate, tls, listener);
+                    _ = Task.Run(() => f.RunAsync());
+                    return f;
+                }
+                catch (Exception ex)
+                {
+                    if (tls != null) tls.Dispose();
+                    gate.Close();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (actual != null && !string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                        throw new TlsForwarderException(
+                            "Gate 代理端口出示的证书和 Gate 接口给出的不一致，可能有人在网络中间拦截，已停止连接。\n" +
+                            "请换一个网络再试；如果一直这样，请联系管理员。", false, true, ex, phase);
+                    if (ex is TlsForwarderException) throw;
+                    for (Exception cause = ex; cause != null; cause = cause.InnerException)
+                        if (cause is AuthenticationException)
+                            throw new TlsForwarderException("和 Gate 建立加密连接失败：" + ex.Message, false, false, ex, phase);
+                    if (ex is SocketException || ex is IOException || ex is ObjectDisposedException)
+                        throw new TlsForwarderException((phase == "gate_tcp" ? "连不上 Gate 的代理端口 " + host + ":" + port : "和 Gate 建立加密连接时网络中断") + "（" + ex.Message + "）", true, false, ex, phase);
+                    throw;
+                }
             }
         }
 
@@ -197,11 +212,12 @@ namespace Yunway.Client.Rdp
     /// <summary>本机 TLS 转发建立失败。</summary>
     public sealed class TlsForwarderException : Exception
     {
-        public TlsForwarderException(string message, bool networkError, bool certificateRejected, Exception inner)
+        public TlsForwarderException(string message, bool networkError, bool certificateRejected, Exception inner, string phase)
             : base(message, inner)
         {
             NetworkError = networkError;
             CertificateRejected = certificateRejected;
+            Phase = phase;
         }
 
         /// <summary>网络问题（连不上、超时），可以稍后重试。</summary>
@@ -209,5 +225,6 @@ namespace Yunway.Client.Rdp
 
         /// <summary>Gate 的证书指纹不对：可能被人拦截，不应自动重试。</summary>
         public bool CertificateRejected { get; private set; }
+        public string Phase { get; private set; }
     }
 }

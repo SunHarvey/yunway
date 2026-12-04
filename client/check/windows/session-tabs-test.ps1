@@ -13,6 +13,7 @@ public static class TabClick {
 function Assert($Condition, $Message) { if (-not $Condition) { throw $Message } }
 function Click($Control, $Point) {
     $lParam = [IntPtr]($Point.X -bor ($Point.Y -shl 16))
+    [void][TabClick]::SendMessage($Control.Handle, 0x200, [IntPtr]0, $lParam)
     [void][TabClick]::SendMessage($Control.Handle, 0x201, [IntPtr]1, $lParam)
     [void][TabClick]::SendMessage($Control.Handle, 0x202, [IntPtr]0, $lParam)
 }
@@ -31,30 +32,29 @@ try {
     $homePage = New-Object Windows.Forms.TabPage '服务器'
     $front = New-Object Windows.Forms.TabPage '前台'
     $back = New-Object Windows.Forms.TabPage ('超长服务器名称' * 15)
-    $tabs.TabPages.AddRange([Windows.Forms.TabPage[]]@($homePage, $front, $back))
+    foreach ($page in $homePage,$front,$back) { $tabs.AddPage($page) }
     $form.Show()
+    $form.Width = $header.LogicalToDeviceUnits(1000)
     $tabs.SelectedTab = $front
     [Windows.Forms.Application]::DoEvents()
-    Assert ($tabs.CloseBounds(0).IsEmpty) '服务器首页不应该有关闭区。'
-    $close = $tabs.CloseBounds(2)
-    Assert ((-not $close.IsEmpty) -and $tabs.GetTabRect(2).Contains($close)) '长名称的关闭区超出标签。'
-    Assert ($close.Width -ge 28) '关闭点击区域太小。'
-    foreach ($dpi in 96,120,144) {
-        $width = [int](176 * $dpi / 96)
-        $height = [int](38 * $dpi / 96)
-        $tabBounds = New-Object Drawing.Rectangle(0,0,$width,$height)
-        $hit = $type.GetMethod('CloseBoundsFor').Invoke($null,@($tabBounds,$dpi))
-        Assert (($hit.Width -ge (30*$dpi/96)) -and $tabBounds.Contains($hit)) "缩放 DPI $dpi 的关闭区不足。"
-    }
+    function Title($page) { $tabs.Items | Where-Object { $_.Text -ceq $page.Text } }
+    function CloseItem($page) { $tabs.Items | Where-Object { $_.AccessibleName -ceq ("断开并关闭 " + $page.Text) } }
+    $more = $tabs.Items | Where-Object { $_ -is [Windows.Forms.ToolStripDropDownButton] }
+    Assert (!$more.Available -and !$tabs.CanOverflow) '少量标签不应显示溢出入口或系统滚动箭头。'
+    Assert ($null -eq (CloseItem $homePage)) '首页不应有关闭按钮。'
+    Assert ((Title $front).Width -lt (Title $back).Width) '短名称应比长名称占用更少空间。'
+    Assert ((Title $back).ToolTipText -ceq $back.Text) '长标签应提供完整名称。'
+    $close = (CloseItem $back).Bounds
+    Assert ($close.Width -ge $tabs.LogicalToDeviceUnits(30) -and $tabs.ClientRectangle.Contains($close)) '长名称的关闭按钮不可见或过窄。'
     $state = @{ Clicked = $null; Selected = $null; Count = 0; Remove = $false }
     $tabs.add_CloseRequested([Action[Windows.Forms.TabPage]]{
         param($page)
         $state.Clicked = $page
         $state.Selected = $tabs.SelectedTab
         $state.Count++
-        if ($state.Remove) { $tabs.TabPages.Remove($page) }
+        if ($state.Remove) { $tabs.RemovePage($page) }
     })
-    $point = New-Object Drawing.Point(($close.X + 2),($close.Y + 2))
+    $point = New-Object Drawing.Point(($close.X + $close.Width/2),($close.Y + $close.Height/2))
     Click $tabs $point
     Assert (($state.Count -eq 1) -and ($state.Clicked -eq $back)) '后台关闭按钮未请求关闭目标标签。'
     Assert (($state.Selected -eq $front) -and ($tabs.SelectedTab -eq $front)) '点击后台关闭按钮改变了当前远程会话。'
@@ -62,17 +62,37 @@ try {
     $state.Remove = $true
     Click $tabs $point
     Assert (($tabs.TabCount -eq 2) -and ($tabs.SelectedTab -eq $front)) '关闭后台标签改变了前台会话。'
+    $back.Dispose()
     $minimize = $header.Controls | Where-Object AccessibleName -eq '最小化'
     $maximize = $header.Controls | Where-Object AccessibleName -eq '最大化'
     $quit = $header.Controls | Where-Object AccessibleName -eq '关闭云栈'
     foreach ($button in $minimize,$maximize,$quit) {
         Assert ($null -ne $button -and $button.Top -eq $tabs.Top -and $button.Left -ge $tabs.Right) '窗口按钮与标签必须同行且互不覆盖。'
     }
-    for ($i=0; $i -lt 18; $i++) { $tabs.TabPages.Add("测试服务器 $i") | Out-Null }
-    $form.Width = 700
+    $added = @(foreach ($i in 1..18) {
+        $page = New-Object Windows.Forms.TabPage "测试服务器 $i"
+        $tabs.AddPage($page)
+        $page
+    })
+    $form.Width = $header.LogicalToDeviceUnits(700)
     $tabs.SelectedIndex = $tabs.TabCount - 1
     [Windows.Forms.Application]::DoEvents()
     Assert ($minimize.Left - $tabs.Right -ge (60 * $header.DeviceDpi / 96)) '很多标签时应保留可拖动的空白区。'
+    $hidden = @($tabs.Pages | Where-Object { !(Title $_).Available })
+    Assert ($hidden.Count -gt 0 -and $more.Visible -and $more.Text -eq ("+" + $hidden.Count)) '溢出入口数量与隐藏标签不符。'
+    Assert ((Title $homePage).Available -and (Title $tabs.SelectedTab).Available) '正常可用宽度下应展示首页和当前会话。'
+    $target = $hidden[0]
+    Assert ($more.HasDropDownItems) '菜单应允许键盘首次打开。'
+    $more.ShowDropDown()
+    Assert ($more.DropDownItems.Count -eq $tabs.TabCount) '切换菜单应列出所有已打开标签。'
+    $currentItem = $more.DropDownItems | Where-Object Checked
+    Assert ($currentItem.Text -ceq $tabs.SelectedTab.Text) '菜单应标出当前会话。'
+    ($more.DropDownItems | Where-Object Text -ceq $target.Text).PerformClick()
+    $more.HideDropDown()
+    Assert ($tabs.SelectedTab -eq $target -and (Title $target).Available) '从菜单选择隐藏会话后应在顶栏可见。'
+    foreach ($item in $tabs.Items) {
+        if ($item.Available) { Assert ($tabs.ClientRectangle.Contains($item.Bounds)) '可见标签不能被窗口裁切。' }
+    }
     $drag = $header.PointToScreen((New-Object Drawing.Point(($tabs.Right+10),($header.Height/2))))
     $coords = [IntPtr](($drag.X -band 0xffff) -bor ($drag.Y -shl 16))
     $hit = [TabClick]::SendMessage($header.Handle, 0x84, [IntPtr]::Zero, $coords)
@@ -83,6 +103,8 @@ try {
     $maximize.PerformClick()
     [Windows.Forms.Application]::DoEvents()
     Assert ($form.WindowState -eq 'Normal') '窗口还原失败。'
+    foreach ($page in $added) { $tabs.RemovePage($page); $page.Dispose() }
+    Assert (!$more.Available -and $tabs.TabCount -eq 2) '空间足够后应自动收起溢出菜单。'
     $minimize.PerformClick()
     Assert ($form.WindowState -eq 'Minimized') '窗口最小化失败。'
     $form.WindowState = 'Normal'
