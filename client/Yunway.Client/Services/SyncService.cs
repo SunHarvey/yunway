@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Yunway.Client.Models;
 
@@ -63,14 +64,19 @@ namespace Yunway.Client.Services
         }
 
         /// <summary>取连接用的 Windows 账号。forceRefresh 为 true 时忽略本机缓存（例如密码错误后重试）。</summary>
-        public async Task<StoredCredential> GetCredentialAsync(string serverId, bool forceRefresh)
+        public Task<StoredCredential> GetCredentialAsync(string serverId, bool forceRefresh)
+            => GetCredentialAsync(serverId, forceRefresh, CancellationToken.None);
+
+        internal async Task<StoredCredential> GetCredentialAsync(string serverId, bool forceRefresh, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!forceRefresh)
             {
                 var local = _store.Get(serverId);
                 if (local != null) return local;
             }
-            var r = await _api.GetCredentialAsync(serverId).ConfigureAwait(false);
+            var r = await _api.GetCredentialAsync(serverId, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             var c = new StoredCredential
             {
                 CredentialId = r.CredentialId,
