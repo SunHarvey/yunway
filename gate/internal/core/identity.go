@@ -11,9 +11,10 @@ import (
 
 // 服务器身份校验的错误。
 var (
-	ErrServerUnreachable = errors.New("连不上服务器")
-	ErrNLANotEnabled     = errors.New("服务器没有开启网络级身份验证（NLA）")
-	ErrPubkeyMismatch    = errors.New("服务器证书公钥与记录不一致")
+	ErrServerUnreachable     = errors.New("连不上服务器")
+	ErrNLANotEnabled         = errors.New("服务器没有开启网络级身份验证（NLA）")
+	ErrServerIdentityChanged = errors.New("探测期间服务器配置已改变，请重新连接")
+	ErrPubkeyMismatch        = errors.New("服务器证书公钥与记录不一致")
 )
 
 // IdentityResult 是一次服务器身份校验的结果。
@@ -44,6 +45,29 @@ func (c *Core) CheckServerIdentity(ctx context.Context, serverID string, who Aud
 		c.Log.Warn("探测 Windows 失败", "server", srv.Name, "address", srv.Address, "err", err)
 		return nil, fmt.Errorf("%w：%v", ErrServerUnreachable, err)
 	}
+	return c.verifyProbe(srv, pr, who)
+}
+
+// verifyProbe only takes the shared write lock for a first-use pin. A successful
+// probe of a previous address must never pin or authorize the replacement address.
+func (c *Core) verifyProbe(probed *store.Server, pr *proxy.ProbeResult, who AuditEntry) (*IdentityResult, error) {
+	current, err := c.Store.ReadCurrent()
+	if err != nil {
+		return nil, err
+	}
+	srv := current.ServerByID(probed.ID)
+	checkTarget := func(s *store.Server) error {
+		if s == nil {
+			return ErrServerUnknown
+		}
+		if s.Address != probed.Address || (probed.PubKeyFingerprint != "" && s.PubKeyFingerprint == "") {
+			return ErrServerIdentityChanged
+		}
+		return nil
+	}
+	if err := checkTarget(srv); err != nil {
+		return nil, err
+	}
 	neg := pr.Negotiation
 	res := &IdentityResult{Probe: pr, Fingerprint: pr.Fingerprint}
 
@@ -64,30 +88,38 @@ func (c *Core) CheckServerIdentity(ctx context.Context, serverID string, who Aud
 	}
 
 	fp := pr.Fingerprint
-	expected := ""
-	err = c.Store.Update(func(st *store.State) error {
-		s := st.ServerByID(serverID)
-		if s == nil {
-			return ErrServerUnknown
+	if srv.PubKeyFingerprint != "" {
+		if srv.PubKeyFingerprint != fp {
+			return nil, c.pubkeyMismatch(srv, who, fp)
 		}
-		switch s.PubKeyFingerprint {
+		res.Status = "match"
+		return res, nil
+	}
+	// Two first connections can both observe an empty pin. Recheck inside
+	// the transaction and let only one of them persist and audit the new pin.
+	err = c.Store.Update(func(st *store.State) error {
+		srv = st.ServerByID(probed.ID)
+		if err := checkTarget(srv); err != nil {
+			return err
+		}
+		switch srv.PubKeyFingerprint {
 		case "":
 			now := c.Now()
-			s.PubKeyFingerprint, s.PubKeyPinnedAt = fp, &now
+			srv.PubKeyFingerprint, srv.PubKeyPinnedAt = fp, &now
 			res.Status = "pinned"
 			return nil
 		case fp:
 			res.Status = "match"
+			return errUnchanged
 		default:
-			expected = s.PubKeyFingerprint
+			return ErrPubkeyMismatch
 		}
-		return errUnchanged
 	})
+	if errors.Is(err, ErrPubkeyMismatch) {
+		return nil, c.pubkeyMismatch(srv, who, fp)
+	}
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
-	}
-	if expected != "" {
-		return nil, c.pubkeyMismatch(srv, who, fp)
 	}
 	if res.Status == "pinned" {
 		e := who

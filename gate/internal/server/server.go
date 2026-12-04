@@ -69,6 +69,7 @@ func Run(cfg *config.Config) error {
 		AllowPlain:         cfg.Proxy.AllowPlainRDP,
 		RequireNLA:         cfg.Security.RequireNLA,
 		Logger:             log.With("component", "proxy"),
+		Metrics:            &c.ConnectMetrics,
 		OnSessionStart:     c.OnSessionStart,
 		OnSessionEnd:       c.OnSessionEnd,
 		CheckSession:       c.CheckProxySession,
@@ -83,6 +84,17 @@ func Run(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("代理监听 %s 失败: %w", cfg.Proxy.Listen, err)
 	}
+	defer pln.Close()
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		logPerformance(statsCtx, p)
+	}()
+	defer func() {
+		stopStats()
+		<-statsDone
+	}()
 	go p.Serve(pln)
 
 	// HTTPS：启动前先检查证书能否加载，避免代理在运行而接口没起来
@@ -160,6 +172,24 @@ func Run(cfg *config.Config) error {
 	pcancel()
 	log.Info("已退出")
 	return nil
+}
+
+// Keep sampling the old process while its sessions drain during a rolling restart.
+func logPerformance(ctx context.Context, p *proxy.Server) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	last := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			p.LogPerformance(time.Since(last))
+			return
+		case <-ticker.C:
+			now := time.Now()
+			p.LogPerformance(now.Sub(last))
+			last = now
+		}
+	}
 }
 
 // backgroundJobs 运行定时任务：清理过期日志、每日备份状态文件、自动改密调度。

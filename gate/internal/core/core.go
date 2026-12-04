@@ -38,7 +38,8 @@ type Core struct {
 	// Proxy 由服务进程设置，用于查询在线会话和强制断开；命令行工具中为 nil。
 	Proxy *proxy.Peers
 	// ProxyCert 是代理端口外层 TLS 的证书（没有配置时第一次使用自动生成）。
-	ProxyCert *proxy.CertSource
+	ProxyCert      *proxy.CertSource
+	ConnectMetrics proxy.ConnectionMetrics
 
 	limiter *store.LoginLimits
 }

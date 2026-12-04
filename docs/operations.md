@@ -6,6 +6,24 @@
 - **日志**：`journalctl -u yunway-gate@a -f`。
 - **安全检查**：`sudo -u yunway yunway-gate check -config /etc/yunway/config.json`。
 
+### 查看建连与流量
+
+Gate 每 10 秒以 INFO 等级写一条 `gate_performance`。平滑升级时两个实例分别记录各自承载的会话。查看最近 10 分钟的采样：
+
+```bash
+journalctl -u 'yunway-gate@*' --since '10 minutes ago' -g gate_performance
+```
+
+| 字段 | 含义 |
+|---|---|
+| `window_ms` | 此次采样的实际时长。进程正常退出时还会记录最后一段。 |
+| `online_sessions`、`pending_connections` | 采样时本进程的在线桌面数、已接收且仍在建连的连接数。 |
+| `client_to_windows_bps`、`windows_to_client_bps` | 本窗口进入双向转发阶段后成功写出的 RDP 数据速率，单位 bit/s。除以 1,000,000 得到 Mbps。远端画面对应第二项；与云监控公网出带宽对照时，需考虑外层 TLS、TCP/IP 和其他进程流量。 |
+| `tokens_issued`、`issue_avg_ms`、`issue_max_ms` | 窗口内成功签发的令牌数，以及从进入连接申请接口到签发成功的平均、最长耗时。签发数为零时两个耗时为零。 |
+| `failures.*` | 窗口内各阶段失败次数，只显示非零项。`api_` 表示申请令牌，例如 `api_auth`、`api_windows_identity`；`proxy_` 表示代理入口和转发建连，例如 `proxy_accept`、`proxy_tls_handshake_failed`、`proxy_dial_failed`。 |
+
+客户端报告 TCP 端口超时时，连接请求可能尚未到达 Gate 应用。请将故障时间与系统监听队列、云网络监控对照。Gate 到 Windows 的单次拨号和协商耗时继续记录在会话日志的 `windows_dial_ms` 和 `windows_negotiation_ms`。
+
 ## 备份与恢复
 
 需要备份两样东西：

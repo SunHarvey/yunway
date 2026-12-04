@@ -53,7 +53,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/me", a.auth(a.me))
 	mux.Handle("GET /api/v1/servers", a.auth(a.servers))
 	mux.Handle("GET /api/v1/servers/{id}/credential", a.auth(a.credential))
-	mux.Handle("POST /api/v1/servers/{id}/connect", a.auth(a.connect))
+	mux.HandleFunc("POST /api/v1/servers/{id}/connect", a.connect)
 
 	mux.Handle("GET /agent/v1/tasks", a.agentAuth(a.agentTasks))
 	mux.Handle("POST /agent/v1/tasks/{id}/result", a.agentAuth(a.agentResult))
@@ -118,13 +118,19 @@ func writeSessionError(w http.ResponseWriter, err error) {
 // auth 校验访问令牌和当前客户端会话。
 func (a *API) auth(h authedHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		st, claims, err := a.c.AuthenticateClient(bearer(r), false)
-		if err != nil {
-			writeSessionError(w, err)
-			return
+		if cu, ok := a.currentUser(w, r); ok {
+			h(w, r, cu)
 		}
-		h(w, r, ctxUser{state: st, user: st.UserByID(claims.UserID), ip: a.c.ClientIP(r), claims: claims})
 	})
+}
+
+func (a *API) currentUser(w http.ResponseWriter, r *http.Request) (ctxUser, bool) {
+	st, claims, err := a.c.AuthenticateClient(bearer(r), false)
+	if err != nil {
+		writeSessionError(w, err)
+		return ctxUser{}, false
+	}
+	return ctxUser{state: st, user: st.UserByID(claims.UserID), ip: a.c.ClientIP(r), claims: claims}, true
 }
 
 // ---------- 登录 ----------
@@ -365,28 +371,41 @@ type connectResp struct {
 	TLSSHA256 string `json:"tls_sha256"`
 }
 
-func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
+func (a *API) connect(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	metrics := &a.c.ConnectMetrics
+	cu, ok := a.currentUser(w, r)
+	if !ok {
+		metrics.Failure("api_auth")
+		return
+	}
 	_, s, ok := a.grantedServer(w, r, cu)
 	if !ok {
+		metrics.Failure("api_grant")
 		return
 	}
 	// 已禁连的用户无需探测 Windows。签发和消费令牌时仍会检查最新的共享状态。
 	if err := a.c.Store.CheckReconnect(cu.user.ID, s.ID, a.c.Now); err != nil {
+		metrics.Failure("api_reconnect_check")
 		writeConnectError(w, s.Name, err)
 		return
 	}
 	tlsFP, err := a.c.ProxyCert.Fingerprint()
 	if err != nil {
+		metrics.Failure("api_proxy_cert")
 		a.c.Log.Error("读取代理证书失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal", "Gate 的代理证书不可用，请联系管理员")
 		return
 	}
 	who := core.AuditEntry{UserID: cu.user.ID, Username: cu.user.Username, IP: cu.ip}
 	if _, err := a.c.CheckServerIdentity(r.Context(), s.ID, who); err != nil {
+		metrics.Failure("api_windows_identity")
 		switch {
 		case errors.Is(err, core.ErrServerUnreachable):
 			writeErr(w, http.StatusBadGateway, "server_unreachable", fmt.Sprintf(
 				"Gate 连不上服务器 %s（可能关机、网络不通或远程桌面没有开启），请稍后再试或联系管理员。", s.Name))
+		case errors.Is(err, core.ErrServerIdentityChanged):
+			writeErr(w, http.StatusConflict, "server_changed", err.Error())
 		case errors.Is(err, core.ErrNLANotEnabled):
 			writeErr(w, http.StatusConflict, "nla_required", fmt.Sprintf(
 				"服务器 %s 没有开启网络级身份验证（NLA），为了安全已拒绝连接。请联系管理员在这台 Windows 上开启 NLA。", s.Name))
@@ -406,9 +425,11 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 	}
 	tok, err := a.c.IssueClientConnToken(cu.claims, s.ID, bindIP)
 	if err != nil {
+		metrics.Failure("api_token_issue")
 		writeConnectError(w, s.Name, err)
 		return
 	}
+	metrics.TokenIssued(time.Since(start))
 	a.c.Record(core.AuditEntry{Action: "connect.token", OK: true, UserID: cu.user.ID, Username: cu.user.Username,
 		ServerID: s.ID, ServerName: s.Name, IP: cu.ip})
 	writeJSON(w, http.StatusOK, connectResp{

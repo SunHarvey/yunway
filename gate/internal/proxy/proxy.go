@@ -68,6 +68,7 @@ type Options struct {
 	// RequireNLA 为 true 时，Windows 没有选用网络级身份验证（NLA）就断开连接。
 	RequireNLA bool
 	Logger     *slog.Logger
+	Metrics    *ConnectionMetrics
 	// OnSessionStart / OnSessionEnd / OnReject 是可选的回调（写审计、告警计数等）。
 	OnSessionStart func(SessionInfo) error
 	OnSessionEnd   func(SessionRecord)
@@ -143,6 +144,9 @@ func New(auth Authorizer, opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	if opts.Metrics == nil {
+		opts.Metrics = new(ConnectionMetrics)
+	}
 	return &Server{
 		opts:     opts,
 		auth:     auth,
@@ -170,6 +174,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			} else if delay < time.Second {
 				delay *= 2
 			}
+			s.opts.Metrics.Failure("proxy_accept")
 			s.log.Warn("接受连接失败", "err", err)
 			time.Sleep(delay)
 			continue
@@ -189,6 +194,7 @@ func hostOf(addr net.Addr) string {
 }
 
 func (s *Server) reject(c net.Conn, ip, reason string, err error) {
+	s.opts.Metrics.Failure("proxy_" + reason)
 	c.Close()
 	s.log.Info("拒绝连接", "client", ip, "reason", reason, "err", err)
 	if s.opts.OnReject != nil {
@@ -366,6 +372,7 @@ func (s *Server) handle(c net.Conn) {
 	logger.Info("会话开始", "session", sess.info.ID, "user", target.Username, "server", target.ServerName, "client", ip, "tls", secure)
 	if s.opts.OnSessionStart != nil {
 		if err := s.opts.OnSessionStart(sess.info); err != nil {
+			s.opts.Metrics.Failure("proxy_authorization_changed")
 			s.log.Info("会话建立期间授权已变化", "session", sess.info.ID, "err", err)
 			sess.close("authorization_changed")
 		}
@@ -373,11 +380,11 @@ func (s *Server) handle(c net.Conn) {
 
 	upBytes := make(chan int64, 1)
 	go func() {
-		n, _ := io.Copy(up, client) // 客户端 → Windows
+		n, _ := io.Copy(countedWriter{up, &s.opts.Metrics.clientToWindows}, client) // 客户端 → Windows
 		sess.close("client_closed")
 		upBytes <- n
 	}()
-	down, _ := io.Copy(client, up) // Windows → 客户端
+	down, _ := io.Copy(countedWriter{client, &s.opts.Metrics.windowsToClient}, up) // Windows → 客户端
 	sess.close("server_closed")
 	upN := <-upBytes
 
