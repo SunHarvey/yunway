@@ -4,33 +4,35 @@
 </header>
 {{$u := .Data.User}}
 {{if $u}}
-<form method="get" action="/admin/grants" class="card console-form" data-grant-user>
-  <label>授权用户<select name="user" aria-description="更改所选用户将打开该用户的授权页面。">
-    {{range .Data.Users}}<option value="{{.ID}}"{{if eq .ID $u.ID}} selected{{end}}>{{.DisplayName}} · {{.Username}}</option>{{end}}
-  </select></label>
-  <button type="submit">查看授权</button>
-</form>
+<form id="grant-user" method="get" action="/admin/grants" data-grant-user></form>
 <form method="post" action="/admin/users/{{$u.ID}}/grants" data-grant-form>
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="revision" value="{{.Data.Revision}}">
   <div class="grant-grid">
-    <section class="card grant-card">
+    <section class="card grant-card grant-picker">
+      <h2>{{template "console-icon" "users"}} <label for="grant-account">授权用户</label></h2>
+      <select id="grant-account" name="user" form="grant-user" aria-description="更改所选用户将打开该用户的授权页面。">
+        {{range .Data.Users}}<option value="{{.ID}}"{{if eq .ID $u.ID}} selected{{end}}>{{if and .DisplayName (ne .DisplayName .Username)}}{{.DisplayName}} · {{end}}{{.Username}}</option>{{end}}
+      </select>
+      <noscript><button type="submit" form="grant-user">查看授权</button></noscript>
+    </section>
+    <section class="card grant-card grant-servers">
+      <h2>{{template "console-icon" "monitor"}} 按服务器授权</h2>
+      <p class="muted">勾选需要单独授权的服务器，已由分组覆盖的服务器会自动计入。</p>
+      {{range .Data.Servers}}
+      <label class="check grant-row"><input type="checkbox" name="server" value="{{.Server.ID}}" data-server-group="{{.Server.Group}}"{{if .Checked}} checked{{end}}><span>{{.Server.Name}}</span><small class="muted" data-server-group-label{{if .Inherited}} hidden{{end}}>{{if .Server.Group}}{{.Server.Group}}{{else}}未分组{{end}}</small><small data-inherited{{if not .Inherited}} hidden{{end}}><span class="tag info">已由分组覆盖</span></small></label>
+      {{else}}<p class="muted">还没有服务器。<a href="/admin/servers/new">添加服务器</a></p>{{end}}
+    </section>
+    <section class="card grant-card grant-groups">
       <h2>{{template "console-icon" "folder"}} 按分组授权</h2>
       <p class="muted">包含现在和今后加入分组的服务器。</p>
       {{range .Data.Groups}}
       <label class="check grant-row"><input type="checkbox" name="group" value="{{.Name}}"{{if .Checked}} checked{{end}}><span>{{.Name}}</span><small class="muted">{{.Count}} 台</small></label>
       {{else}}<p class="muted">还没有服务器分组。</p>{{end}}
     </section>
-    <section class="card grant-card">
-      <h2>{{template "console-icon" "monitor"}} 按服务器授权</h2>
-      <p class="muted">只勾选需要单独授权的服务器；与分组授权合并计算。</p>
-      {{range .Data.Servers}}
-      <label class="check grant-row"><input type="checkbox" name="server" value="{{.Server.ID}}" data-server-group="{{.Server.Group}}"{{if .Checked}} checked{{end}}><span>{{.Server.Name}}</span><small class="muted" data-server-group-label{{if .Inherited}} hidden{{end}}>{{if .Server.Group}}{{.Server.Group}}{{else}}未分组{{end}}</small><small data-inherited{{if not .Inherited}} hidden{{end}}><span class="tag info">已由分组覆盖</span></small></label>
-      {{else}}<p class="muted">还没有服务器。<a href="/admin/servers/new">添加服务器</a></p>{{end}}
-    </section>
   </div>
   <div class="grant-footer">
-    <strong aria-live="polite">{{$u.DisplayName}}将可见 <output data-grant-count>{{.Data.Visible}}</output> 台服务器</strong>
+    <strong aria-live="polite">{{$u.DisplayName}} 将可见 <output data-grant-count>{{.Data.Visible}}</output> 台服务器</strong>
     <div class="actions"><button type="reset">还原选择</button><button type="submit" class="primary">保存授权</button></div>
   </div>
 </form>
