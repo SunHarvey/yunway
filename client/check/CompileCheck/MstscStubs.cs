@@ -31,6 +31,7 @@ namespace MSTSCLib
 
     public interface IMsTscNonScriptable
     {
+        void ResetPassword();
         string ClearTextPassword { set; }          // 只写
     }
 

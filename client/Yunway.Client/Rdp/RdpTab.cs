@@ -46,6 +46,7 @@ namespace Yunway.Client.Rdp
         private readonly AppSettings _settings;
 
         private AxMsRdpClient9NotSafeForScripting _rdp;
+        private AxMsRdpClient9NotSafeForScripting _disconnectedControl;
         private readonly Panel _overlay;
         private readonly Label _statusLabel;
         private readonly Button _connectButton;
@@ -127,12 +128,20 @@ namespace Yunway.Client.Rdp
 
         private void CreateRdpControl()
         {
-            _rdp = new AxMsRdpClient9NotSafeForScripting();
-            ((ISupportInitialize)_rdp).BeginInit();
-            _rdp.Dock = DockStyle.Fill;
-            _rdp.Enabled = true;
-            Controls.Add(_rdp);
-            ((ISupportInitialize)_rdp).EndInit();
+            if (_disconnectedControl != null)
+            {
+                _rdp = _disconnectedControl;
+                _disconnectedControl = null;
+            }
+            else
+            {
+                _rdp = new AxMsRdpClient9NotSafeForScripting();
+                ((ISupportInitialize)_rdp).BeginInit();
+                _rdp.Dock = DockStyle.Fill;
+                _rdp.Enabled = true;
+                Controls.Add(_rdp);
+                ((ISupportInitialize)_rdp).EndInit();
+            }
 
             _rdp.OnConnected += Rdp_OnConnected;
             _rdp.OnLoginComplete += Rdp_OnLoginComplete;
@@ -149,7 +158,7 @@ namespace Yunway.Client.Rdp
 
         private bool IsCurrentControl(object sender) => !_disposed && !_userDisconnect && ReferenceEquals(sender, _rdp);
 
-        private void ReleaseRdpControl()
+        private void ReleaseRdpControl(bool reuseAfterDisconnect)
         {
             var control = _rdp;
             _rdp = null;
@@ -178,11 +187,11 @@ namespace Yunway.Client.Rdp
                 return;
             }
 
-            _release = FinishDisconnectAsync(control, forwarder);
+            _release = FinishDisconnectAsync(control, forwarder, reuseAfterDisconnect);
         }
 
         private async Task FinishDisconnectAsync(AxMsRdpClient9NotSafeForScripting control,
-            TlsForwarder forwarder)
+            TlsForwarder forwarder, bool reuseAfterDisconnect)
         {
             var notice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             AxMSTSCLib.IMsTscAxEvents_OnDisconnectedEventHandler disconnected = (s, e) => notice.TrySetResult(true);
@@ -197,7 +206,7 @@ namespace Yunway.Client.Rdp
                 finally { forwarder?.Dispose(); }
 
                 // 即使控件在 Disconnect 内同步发出通知，也要先退出 COM 回调和当前消息。
-                // 个别取消建连的路径缺少通知；只在控件自己确认已断开后才允许释放。
+                // 个别取消建连的路径缺少通知；等待控件自己确认已断开。
                 bool reportedWait = false;
                 while (!notice.Task.IsCompleted)
                 {
@@ -215,7 +224,17 @@ namespace Yunway.Client.Rdp
                 await Task.Yield();
             }
             finally { control.OnDisconnected -= disconnected; }
-            DisposeControl(control);
+
+            // 已登录标签反复断开时保留自己的控件。即使 OnDisconnected 已返回，
+            // AxHost.Dispose 仍可能阻塞 UI 线程，使其他标签无法处理键鼠输入。
+            if (reuseAfterDisconnect && !_disposed)
+            {
+                try { ((IMsTscNonScriptable)control.GetOcx()).ResetPassword(); }
+                catch (Exception ex) { Log.Write(_server.Name + " 清除控件密码失败：" + ex.Message); }
+                _disconnectedControl = control;
+                Log.Write(_server.Name + " 远程桌面已断开，控件保留至标签关闭");
+            }
+            else DisposeControl(control);
         }
 
         private void DisposeControl(AxMsRdpClient9NotSafeForScripting control)
@@ -442,11 +461,11 @@ namespace Yunway.Client.Rdp
             _userDisconnect = true;
             _connectInFlight = false;
             _autoReconnecting = false;
+            bool reuseAfterDisconnect = _loginComplete;
             _loginComplete = false;
             IdleDisconnected = idle;
             _resizeTimer.Stop();
-            // 立即撤销本次尝试；控件完成断开后再释放。
-            ReleaseRdpControl();
+            ReleaseRdpControl(reuseAfterDisconnect);
             SetState(RdpState.Disconnected, idle ? "闲置时已自动断开，点击\"连接\"即可回到原来的桌面。" : "已断开。");
         }
 
@@ -705,7 +724,12 @@ namespace Yunway.Client.Rdp
                 _disposed = true;
                 StopInitialBudget();
                 _resizeTimer.Dispose();
-                ReleaseRdpControl();
+                if (_disconnectedControl != null)
+                {
+                    DisposeControl(_disconnectedControl);
+                    _disconnectedControl = null;
+                }
+                ReleaseRdpControl(false);
                 if (!_release.IsCompleted)
                 {
                     // 从窗体移除整个标签容器，保持 ActiveX 的父窗口直到断开完成。

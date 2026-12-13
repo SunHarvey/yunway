@@ -53,6 +53,7 @@ try {
     $rdpType = $front.GetType()
     $control = $rdpType.GetField('_rdp',$private)
     $release = $rdpType.GetField('_release',$private)
+    $transport = $rdpType.GetField('_forwarder',$private)
     $original = $control.GetValue($front)
     $background = $opened[0..1]
     $oldControls = @($background | ForEach-Object { $control.GetValue($_) })
@@ -76,20 +77,40 @@ try {
             $front.State -ne 'Connected' -or $original.Connected -ne 1) { throw 'Foreground RDP session changed during cleanup' }
         Start-Sleep -Milliseconds 20
         if ($nowMs -gt 20000) { throw 'Background controls did not finish disconnecting' }
-    } until ($oldControls[0].IsDisposed -and $oldControls[1].IsDisposed)
+    } until ($release.GetValue($background[0]).IsCompleted -and $release.GetValue($background[1]).IsCompleted)
+    for ($i=0; $i -lt 2; $i++) {
+        $release.GetValue($background[$i]).GetAwaiter().GetResult()
+        if ($oldControls[$i].IsDisposed -or $oldControls[$i].Connected -ne 0 -or $null -ne $transport.GetValue($background[$i])) {
+            throw 'Idle disconnect must stop the transport and keep the disconnected control'
+        }
+    }
     if ($maxGap -gt 2000) { throw "UI message pump stalled for ${maxGap}ms" }
     Write-Host "PASS two idle disconnects; original foreground RDP connected; longest sampled UI gap ${maxGap}ms"
-    $tabs.SelectedTab = $tabs.PageAt(1)
-    Wait-UI 'idle tab reconnect' { $background[0].State -eq 'Connected' }
+    for ($i=0; $i -lt 2; $i++) {
+        $tabs.SelectedTab = $tabs.PageAt($i+1)
+        Wait-UI 'idle tab reconnect' { $background[$i].State -eq 'Connected' }
+        if ($control.GetValue($background[$i]) -ne $oldControls[$i]) { throw 'Reconnect replaced the control' }
+    }
     $tabs.SelectedTab = $tabs.PageAt(3)
-    $manual = $control.GetValue($background[0])
-    $type.GetMethod('DisconnectServer',$private).Invoke($form,@($background[0].Server.Id))
-    Wait-UI 'manual disconnect' { $manual.IsDisposed -and $release.GetValue($background[0]).IsCompleted } 20
-    $tabs.SelectedTab = $tabs.PageAt(1)
-    if ($background[0].IdleDisconnected -or $background[0].State -ne 'Disconnected') { throw 'Manual disconnect reconnected on selection' }
+    $disconnect = $type.GetMethod('DisconnectServer',$private)
+    foreach ($tab in $background) { $disconnect.Invoke($form,@($tab.Server.Id)) }
+    Wait-UI 'both manual disconnects' {
+        $release.GetValue($background[0]).IsCompleted -and $release.GetValue($background[1]).IsCompleted
+    } 20
+    for ($i=0; $i -lt 2; $i++) {
+        $tab = $background[$i]
+        $release.GetValue($tab).GetAwaiter().GetResult()
+        if ($oldControls[$i].IsDisposed -or $oldControls[$i].Connected -ne 0 -or $null -ne $transport.GetValue($tab)) {
+            throw 'Manual disconnect must stop the transport and keep the disconnected control'
+        }
+        $tabs.SelectedTab = $tabs.PageAt($i+1)
+        if ($tab.IdleDisconnected -or $tab.State -ne 'Disconnected') { throw 'Manual disconnect reconnected on selection' }
+    }
     $tabs.SelectedTab = $tabs.PageAt(3)
-    if ($front.State -ne 'Connected' -or $control.GetValue($front) -ne $original) { throw 'Foreground session was replaced' }
-    Write-Host 'PASS idle reconnect and manual disconnect; verify remote keyboard/mouse in the third desktop, then close this test form.'
+    if ($front.State -ne 'Connected' -or $control.GetValue($front) -ne $original -or $original.Connected -ne 1) {
+        throw 'Foreground session was replaced or disconnected'
+    }
+    Write-Host 'PASS two manual disconnects and control reuse; verify remote keyboard/mouse in the third desktop, then close this test form.'
     Wait-UI 'operator to close the test window' { $form.IsDisposed } 600
 } finally {
     foreach ($tab in $opened) { if (!$tab.IsDisposed) { $tab.Disconnect($false) } }
