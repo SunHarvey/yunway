@@ -25,6 +25,8 @@
 
 客户端 Bearer 接口还使用 `401 session_replaced`（被更新的客户端登录取代，即使旧 Bearer 此时也已过期）、`401 session_expired`（当前 Bearer 自然过期）和 `401 session_revoked`（Bearer 缺失、无效或已撤销，需主动重新登录）。复验时自然过期本身不会导致失败；成功后续签 Bearer、保留同一客户端会话及其 RDP 连接。同一会话中此前签发的 Bearer 仍遵循其各自的有效期。遇到 `session_replaced` 不要自动改用 `/login`，因为 `/login` 是主动接管。无法核对共享状态时返回 `500 internal`，不使用过时快照放行。
 
+这三个代码只返回给在请求头里带 `X-Yunway-Session-Errors: 1` 的客户端（0.3.1 起）。不带这个请求头的旧客户端只认 `unauthorized`，收到别的代码不会回到登录界面，所以 Gate 对它们统一返回 `401 unauthorized`。
+
 新登录仅在密码和所需的 TOTP 校验成功后提交。会话按账号区分（同一 NAT 也生效）；所有 Gate 实例共享会话状态。旧客户端 Bearer 和尚未使用的 API 连接令牌立即失效，正常通信的旧 Gate（包括正在排空的进程）同步关闭被替换会话的代理连接。不调用 Windows 注销，也不影响其他账号、管理员 Web 登录或运维 CLI 独立签发的测试令牌。若 IPC 通知失败，本次登录不返回成功或签发给客户端新的 Bearer，已提交的会话代次不回滚，客户端应稍后重新登录。进程在提交后崩溃或通知失败时，仍可运行的旧 Gate 在约一秒一次的共享状态核对中补断；完全卡死的进程不能保证立即关断。客户端 `/logout` 仍只记录审计。
 
 其他错误代码：`not_found`（服务器不存在或没有权限）、`no_credential`（没有配置 Windows 账号）、`kicked`（被管理员断开，暂时不能重连）。

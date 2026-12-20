@@ -39,7 +39,7 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 // D 是构造 Duration 的简写。
 func D(v time.Duration) Duration { return Duration{v} }
 
-const defaultAuditRetentionDays = 7
+const defaultAuditRetentionDays = 30
 
 // Config 是完整的配置。
 type Config struct {

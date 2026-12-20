@@ -25,6 +25,8 @@ type env struct {
 	srv *store.Server
 	usr *store.User
 	win *testutil.FakeWindows
+	// legacyClient 为 true 时不发送 api.SessionErrorsHeader，模拟 12-03 之前的客户端。
+	legacyClient bool
 }
 
 func newEnv(t *testing.T) *env {
@@ -64,6 +66,9 @@ func (e *env) do(method, path, tok string, body any, out any) int {
 	req, _ := http.NewRequest(method, e.ts.URL+path, rd)
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if !e.legacyClient {
+		req.Header.Set(api.SessionErrorsHeader, "1")
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

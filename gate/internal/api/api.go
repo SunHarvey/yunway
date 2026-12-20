@@ -102,14 +102,28 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(tok)
 }
 
-func writeSessionError(w http.ResponseWriter, err error) {
+// SessionErrorsHeader 由新版客户端发送，表示能识别 session_replaced、session_revoked、session_expired。
+// 没有这个请求头的旧客户端只认 unauthorized，收到其他代码不会回到登录界面，所以对它们统一返回 unauthorized。
+const SessionErrorsHeader = "X-Yunway-Session-Errors"
+
+func writeSessionError(w http.ResponseWriter, r *http.Request, err error) {
+	code := ""
 	switch {
 	case errors.Is(err, store.ErrSessionReplaced):
-		writeErr(w, http.StatusUnauthorized, "session_replaced", err.Error())
+		code = "session_replaced"
 	case errors.Is(err, store.ErrSessionRevoked):
-		writeErr(w, http.StatusUnauthorized, "session_revoked", err.Error())
+		code = "session_revoked"
 	case errors.Is(err, store.ErrSessionExpired):
-		writeErr(w, http.StatusUnauthorized, "session_expired", err.Error())
+		code = "session_expired"
+	}
+	if code != "" {
+		if r.Header.Get(SessionErrorsHeader) != "1" {
+			code = "unauthorized"
+		}
+		writeErr(w, http.StatusUnauthorized, code, err.Error())
+		return
+	}
+	switch {
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", "Gate 暂时无法核对会话，请稍后重试")
 	}
@@ -127,7 +141,7 @@ func (a *API) auth(h authedHandler) http.Handler {
 func (a *API) currentUser(w http.ResponseWriter, r *http.Request) (ctxUser, bool) {
 	st, claims, err := a.c.AuthenticateClient(bearer(r), false)
 	if err != nil {
-		writeSessionError(w, err)
+		writeSessionError(w, r, err)
 		return ctxUser{}, false
 	}
 	return ctxUser{state: st, user: st.UserByID(claims.UserID), ip: a.c.ClientIP(r), claims: claims}, true
@@ -165,7 +179,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 func (a *API) reauth(w http.ResponseWriter, r *http.Request) {
 	_, claims, err := a.c.AuthenticateClient(bearer(r), true)
 	if err != nil {
-		writeSessionError(w, err)
+		writeSessionError(w, r, err)
 		return
 	}
 	a.finishLogin(w, r, &claims)
@@ -198,7 +212,7 @@ func (a *API) finishLogin(w http.ResponseWriter, r *http.Request, prior *token.A
 		case errors.Is(err, core.ErrInvalidLogin):
 			writeErr(w, http.StatusUnauthorized, "invalid_credentials", core.ErrInvalidLogin.Error())
 		default:
-			writeSessionError(w, err)
+			writeSessionError(w, r, err)
 		}
 		return
 	}
@@ -260,7 +274,7 @@ func (a *API) servers(w http.ResponseWriter, r *http.Request, cu ctxUser) {
 		// 代理进程间查询可能需要等待，返回名单前重新核对当前会话与授权。
 		st, err = a.c.CurrentClientState(cu.claims, false)
 		if err != nil {
-			writeSessionError(w, err)
+			writeSessionError(w, r, err)
 			return
 		}
 	}
@@ -387,7 +401,7 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request) {
 	// 已禁连的用户无需探测 Windows。签发和消费令牌时仍会检查最新的共享状态。
 	if err := a.c.Store.CheckReconnect(cu.user.ID, s.ID, a.c.Now); err != nil {
 		metrics.Failure("api_reconnect_check")
-		writeConnectError(w, s.Name, err)
+		writeConnectError(w, r, s.Name, err)
 		return
 	}
 	tlsFP, err := a.c.ProxyCert.Fingerprint()
@@ -426,7 +440,7 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request) {
 	tok, err := a.c.IssueClientConnToken(cu.claims, s.ID, bindIP)
 	if err != nil {
 		metrics.Failure("api_token_issue")
-		writeConnectError(w, s.Name, err)
+		writeConnectError(w, r, s.Name, err)
 		return
 	}
 	metrics.TokenIssued(time.Since(start))
@@ -441,14 +455,14 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeConnectError(w http.ResponseWriter, serverName string, err error) {
+func writeConnectError(w http.ResponseWriter, r *http.Request, serverName string, err error) {
 	var blocked *store.ReconnectBlocked
 	switch {
 	case errors.As(err, &blocked):
 		minutes := (blocked.Remaining + time.Minute - 1) / time.Minute
 		writeErr(w, http.StatusForbidden, "kicked", fmt.Sprintf("管理员已断开你与 %s 的连接，请 %d 分钟后再试", serverName, minutes))
 	case errors.Is(err, store.ErrSessionReplaced), errors.Is(err, store.ErrSessionExpired), errors.Is(err, store.ErrSessionRevoked):
-		writeSessionError(w, err)
+		writeSessionError(w, r, err)
 	case errors.Is(err, core.ErrUserDisabled), errors.Is(err, core.ErrNotGranted), errors.Is(err, core.ErrServerUnknown), errors.Is(err, store.ErrConnectionNotGranted):
 		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 	default:

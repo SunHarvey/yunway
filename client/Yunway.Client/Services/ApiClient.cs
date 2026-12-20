@@ -55,6 +55,8 @@ namespace Yunway.Client.Services
                 Timeout = TimeSpan.FromSeconds(20),
             };
             _http.DefaultRequestHeaders.UserAgent.ParseAdd("Yunway-Client/" + AppInfo.Version);
+            // 告诉 Gate 本客户端能识别 session_replaced / session_revoked / session_expired；不带这个头的旧客户端只会收到 unauthorized。
+            _http.DefaultRequestHeaders.Add("X-Yunway-Session-Errors", "1");
         }
 
         /// <summary>规范化 Gate 地址：没写协议时补 https://，去掉结尾的斜杠。</summary>

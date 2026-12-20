@@ -251,3 +251,23 @@ func TestConcurrentReauthCannotReclaimTakeover(t *testing.T) {
 	}
 	a.assertSession("GET", "/api/v1/session", out["access_token"].(string), nil, 200, "")
 }
+
+// 12-03 之前的客户端只认 unauthorized：不带 api.SessionErrorsHeader 时，被顶替、被撤销和过期都返回 unauthorized，
+// 让旧客户端回到登录界面；新版客户端带上请求头后仍能拿到具体原因。
+func TestLegacyClientGetsUnauthorized(t *testing.T) {
+	a := newEnv(t)
+	st, out := a.login("alice", "Alice-Pass-123", "")
+	if st != 200 {
+		t.Fatalf("first login: %d", st)
+	}
+	old := out["access_token"].(string)
+	if st, _ = a.login("alice", "Alice-Pass-123", ""); st != 200 {
+		t.Fatalf("second login: %d", st)
+	}
+	connect := "/api/v1/servers/" + a.srv.ID + "/connect"
+	a.assertSession("GET", "/api/v1/servers", old, nil, 401, "session_replaced")
+	a.legacyClient = true
+	a.assertSession("GET", "/api/v1/servers", old, nil, 401, "unauthorized")
+	a.assertSession("POST", connect, old, nil, 401, "unauthorized")
+	a.assertSession("GET", "/api/v1/me", "", nil, 401, "unauthorized")
+}

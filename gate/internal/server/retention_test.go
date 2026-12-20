@@ -21,9 +21,10 @@ func TestStartupLogRetention(t *testing.T) {
 		extra  string
 		oldest int // 仍保留的最早审计日志距今天数
 	}{
-		{"existing config with only log_retention_days", "", 6},
+		{"existing config with only log_retention_days", "", 29},
 		{"keep today only", `, "audit_retention_days": 1`, 0},
-		{"nonpositive value uses default", `, "audit_retention_days": 0`, 6},
+		{"keep seven days", `, "audit_retention_days": 7`, 6},
+		{"nonpositive value uses default", `, "audit_retention_days": 0`, 29},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,7 +44,7 @@ func TestStartupLogRetention(t *testing.T) {
 			})
 			c.Now = func() time.Time { return today }
 			var wantAudit, wantSessions []string
-			for _, age := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 180, 181} {
+			for _, age := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 29, 30, 31, 180, 181} {
 				day := today.AddDate(0, 0, -age).Format(time.DateOnly)
 				for _, j := range []*journal.Journal{c.Audit, c.Sessions} {
 					if err := os.WriteFile(filepath.Join(j.Dir(), day+".jsonl"), []byte("{}\n"), 0o600); err != nil {

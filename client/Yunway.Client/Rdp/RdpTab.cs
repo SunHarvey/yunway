@@ -53,6 +53,8 @@ namespace Yunway.Client.Rdp
         private readonly Timer _resizeTimer;
         private TlsForwarder _forwarder;
         private Task _release = Task.CompletedTask;
+        // 断开后等控件确认的最长时间，见 FinishDisconnectAsync。
+        private static readonly TimeSpan DisconnectWaitLimit = TimeSpan.FromSeconds(30);
         private bool _nativeConnectStarted;
 
         private bool _userDisconnect;     // 本地主动断开（关闭标签、闲置断开），不自动重连
@@ -194,6 +196,7 @@ namespace Yunway.Client.Rdp
             TlsForwarder forwarder, bool reuseAfterDisconnect)
         {
             var notice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool confirmed = true;
             AxMSTSCLib.IMsTscAxEvents_OnDisconnectedEventHandler disconnected = (s, e) => notice.TrySetResult(true);
             control.OnDisconnected += disconnected;
             try
@@ -207,7 +210,10 @@ namespace Yunway.Client.Rdp
 
                 // 即使控件在 Disconnect 内同步发出通知，也要先退出 COM 回调和当前消息。
                 // 个别取消建连的路径缺少通知；等待控件自己确认已断开。
+                // 控件既不发通知、读状态又一直出错时不能无限等：超过上限就直接释放，
+                // 否则这个标签再点"连接"没有反应，关闭标签后控件也一直不释放。
                 bool reportedWait = false;
+                var waited = System.Diagnostics.Stopwatch.StartNew();
                 while (!notice.Task.IsCompleted)
                 {
                     await Task.WhenAny(notice.Task, Task.Delay(3000));
@@ -215,6 +221,12 @@ namespace Yunway.Client.Rdp
                     try { if (control.Connected == 0) break; }
                     catch (System.Runtime.InteropServices.COMException) { }
                     catch (AxHost.InvalidActiveXStateException) { }
+                    if (waited.Elapsed >= DisconnectWaitLimit)
+                    {
+                        Log.Write(_server.Name + " 远程桌面控件 " + (int)DisconnectWaitLimit.TotalSeconds + " 秒内没有确认断开，直接释放");
+                        confirmed = false;
+                        break;
+                    }
                     if (!reportedWait)
                     {
                         Log.Write(_server.Name + " 正在等待远程桌面控件完成断开");
@@ -227,7 +239,8 @@ namespace Yunway.Client.Rdp
 
             // 已登录标签反复断开时保留自己的控件。即使 OnDisconnected 已返回，
             // AxHost.Dispose 仍可能阻塞 UI 线程，使其他标签无法处理键鼠输入。
-            if (reuseAfterDisconnect && !_disposed)
+            // 没确认断开的控件状态不明，不再复用。
+            if (reuseAfterDisconnect && !_disposed && confirmed)
             {
                 try { ((IMsTscNonScriptable)control.GetOcx()).ResetPassword(); }
                 catch (Exception ex) { Log.Write(_server.Name + " 清除控件密码失败：" + ex.Message); }
