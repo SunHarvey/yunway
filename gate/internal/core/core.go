@@ -93,7 +93,7 @@ func Open(cfg *config.Config, log *slog.Logger) (*Core, error) {
 			cfg.Alert.LoginFailureThreshold, cfg.Alert.TokenRejectThreshold, log),
 		Log:     log,
 		Now:     time.Now,
-		limiter: store.NewLoginLimits(cfg.DataDir, cfg.Security.LoginMaxFailures, cfg.Security.LoginLockout.Duration),
+		limiter: store.NewLoginLimits(cfg.DataDir, cfg.Security.LoginMaxFailures, cfg.Security.LoginMaxFailuresPerIP, cfg.Security.LoginLockout.Duration),
 	}
 	return c, nil
 }

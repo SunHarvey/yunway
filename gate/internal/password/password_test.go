@@ -1,6 +1,9 @@
 package password
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 func TestHashVerify(t *testing.T) {
 	Iterations = 1000
@@ -23,4 +26,19 @@ func TestHashVerify(t *testing.T) {
 	if err := CheckStrength("Abcdefgh12"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// 并发登录不存在的账号时不应有数据竞争（配合 go test -race）。
+func TestVerifyDummyConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if VerifyDummy("x") {
+				t.Error("结果应总是 false")
+			}
+		}()
+	}
+	wg.Wait()
 }

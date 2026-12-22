@@ -37,11 +37,16 @@ import (
 
 // API 是接口处理器。
 type API struct {
-	c *core.Core
+	c           *core.Core
+	agentErrors *failureLog
 }
 
 // New 创建 API。
-func New(c *core.Core) *API { return &API{c: c} }
+func New(c *core.Core) *API {
+	return &API{c: c, agentErrors: newFailureLog(5*time.Minute, 1000, func(ip, detail string) {
+		c.Record(core.AuditEntry{Action: "agent.auth", IP: ip, Detail: detail})
+	})}
+}
 
 // Register 注册路由。
 func (a *API) Register(mux *http.ServeMux) {
@@ -484,7 +489,7 @@ func (a *API) agentAuth(h agentHandler) http.Handler {
 		}
 		srv, err := a.c.AuthenticateAgent(strings.TrimSpace(key))
 		if err != nil {
-			a.c.Record(core.AuditEntry{Action: "agent.auth", IP: ip, Detail: "密钥无效"})
+			a.agentErrors.add(ip)
 			writeErr(w, http.StatusUnauthorized, "unauthorized", "改密代理密钥无效")
 			return
 		}

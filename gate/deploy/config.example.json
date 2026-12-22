@@ -29,6 +29,7 @@
     "client_session_ttl": "12h0m0s",
     "admin_session_ttl": "2h0m0s",
     "login_max_failures": 5,
+    "login_max_failures_per_ip": 30,
     "login_lockout": "15m0s",
     "pubkey_policy": "tofu",
     "require_nla": true

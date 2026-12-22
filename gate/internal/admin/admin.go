@@ -362,6 +362,8 @@ var funcs = template.FuncMap{
 			return "用户被禁用"
 		case "user_deleted":
 			return "用户被删除"
+		case "server_deleted":
+			return "服务器被删除"
 		}
 		return r
 	},
@@ -459,13 +461,16 @@ func (h *Handler) onlineSessions(x *req) []sessionView {
 }
 
 // 先记录禁连，再让拥有连接的进程断开，避免客户端在两个动作之间自动重连。
+// block 为 0 时不禁连：用户已禁用或删除时，签发和使用令牌都会被拒绝，不需要再禁连
+// （留下的禁连记录会让重新启用的用户仍然连不上）。
 func (h *Handler) disconnectUser(id, reason string, block time.Duration) (int, error) {
 	if h.c.Proxy == nil {
 		return 0, nil
 	}
+	ofUser := func(s proxy.OwnedSession) bool { return s.UserID == id }
 	sessions, err := h.c.Proxy.Sessions()
 	if block > 0 {
-		if err == nil && !slices.ContainsFunc(sessions, func(s proxy.OwnedSession) bool { return s.UserID == id }) {
+		if err == nil && !slices.ContainsFunc(sessions, ofUser) {
 			return 0, nil
 		}
 		if err := h.c.BlockReconnect(id, "", block); err != nil {
@@ -474,9 +479,26 @@ func (h *Handler) disconnectUser(id, reason string, block time.Duration) (int, e
 		// 把初次查询与禁连生效之间建立的会话也包括在内。
 		sessions, err = h.c.Proxy.Sessions()
 	}
+	killed, kerr := h.killSessions(sessions, ofUser, reason)
+	return killed, errors.Join(err, kerr)
+}
+
+// disconnectServer 断开某台服务器的全部在线会话。服务器要先从状态文件中删除：
+// 正在建立的连接在登记为在线会话后还会再核对一次授权，不会漏掉。
+func (h *Handler) disconnectServer(id, reason string) (int, error) {
+	if h.c.Proxy == nil {
+		return 0, nil
+	}
+	sessions, err := h.c.Proxy.Sessions()
+	killed, kerr := h.killSessions(sessions, func(s proxy.OwnedSession) bool { return s.ServerID == id }, reason)
+	return killed, errors.Join(err, kerr)
+}
+
+func (h *Handler) killSessions(sessions []proxy.OwnedSession, match func(proxy.OwnedSession) bool, reason string) (int, error) {
 	var killed int
+	var err error
 	for _, s := range sessions {
-		if s.UserID != id {
+		if !match(s) {
 			continue
 		}
 		ok, e := h.c.Proxy.Kill(s, reason)
@@ -488,7 +510,7 @@ func (h *Handler) disconnectUser(id, reason string, block time.Duration) (int, e
 	return killed, err
 }
 
-// 禁用、强制下线、删除用户时，账号的改动已经保存；断开在线会话没有全部成功也要照常写审计，
+// 禁用、强制下线、删除用户或删除服务器时，改动已经保存；断开在线会话没有全部成功也要照常写审计，
 // 再把情况告诉管理员（某个 Gate 进程未响应时，它上面的会话可能还在）。
 
 // withDisconnectError 在审计详情后面附上断开会话时的错误。
@@ -724,7 +746,7 @@ func (h *Handler) userUpdate(x *req) {
 	}
 	var derr error
 	if disabled {
-		_, derr = h.disconnectUser(id, "user_disabled", 24*time.Hour)
+		_, derr = h.disconnectUser(id, "user_disabled", 0)
 	}
 	h.audit2(x, core.AuditEntry{Action: "admin.user.update", UserID: id, Username: name,
 		Detail: withDisconnectError(fmt.Sprintf("管理员=%v 禁用=%v", isAdmin, disabled), derr)})
@@ -1080,8 +1102,11 @@ func (h *Handler) serverDelete(x *req) {
 		x.back("/admin/servers/"+id, err, "")
 		return
 	}
-	h.audit2(x, core.AuditEntry{Action: "admin.server.delete", ServerID: id, ServerName: s.Name})
-	x.back("/admin/servers", nil, "已删除服务器 "+s.Name)
+	killed, derr := h.disconnectServer(id, "server_deleted")
+	done := fmt.Sprintf("已删除服务器 %s，断开了 %d 个远程桌面会话", s.Name, killed)
+	h.audit2(x, core.AuditEntry{Action: "admin.server.delete", ServerID: id, ServerName: s.Name,
+		Detail: withDisconnectError(fmt.Sprintf("断开会话 %d 个", killed), derr)})
+	x.back("/admin/servers", disconnectFailed(done, derr), done)
 }
 
 func (h *Handler) credentialSet(x *req) {

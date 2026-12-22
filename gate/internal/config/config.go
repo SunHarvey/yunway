@@ -113,8 +113,10 @@ type SecurityConfig struct {
 	ClientSessionTTL Duration `json:"client_session_ttl"`
 	// AdminSessionTTL 控制台登录后的有效期。
 	AdminSessionTTL Duration `json:"admin_session_ttl"`
-	// LoginMaxFailures 连续失败多少次后锁定（按账号和按 IP 分别计数）。
+	// LoginMaxFailures 同一账号连续失败多少次后锁定。
 	LoginMaxFailures int `json:"login_max_failures"`
+	// LoginMaxFailuresPerIP 同一来源 IP 失败多少次后锁定（各账号合计）。办公室里多人共用出口 IP，要比按账号的上限大。
+	LoginMaxFailuresPerIP int `json:"login_max_failures_per_ip"`
 	// LoginLockout 锁定时长。
 	LoginLockout Duration `json:"login_lockout"`
 	// PubkeyPolicy 服务器公钥指纹策略："tofu" 每次领连接令牌前 Gate 自己连一次 Windows 取证书公钥，
@@ -171,13 +173,14 @@ func Default() *Config {
 		},
 		Admin: AdminConfig{Enabled: true},
 		Security: SecurityConfig{
-			ConnTokenTTL:     D(60 * time.Second),
-			ClientSessionTTL: D(12 * time.Hour),
-			AdminSessionTTL:  D(2 * time.Hour),
-			LoginMaxFailures: 5,
-			LoginLockout:     D(15 * time.Minute),
-			PubkeyPolicy:     "tofu",
-			RequireNLA:       true,
+			ConnTokenTTL:          D(60 * time.Second),
+			ClientSessionTTL:      D(12 * time.Hour),
+			AdminSessionTTL:       D(2 * time.Hour),
+			LoginMaxFailures:      5,
+			LoginMaxFailuresPerIP: 30,
+			LoginLockout:          D(15 * time.Minute),
+			PubkeyPolicy:          "tofu",
+			RequireNLA:            true,
 		},
 		Alert: AlertConfig{
 			Window:                D(5 * time.Minute),

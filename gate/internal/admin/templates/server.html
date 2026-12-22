@@ -101,7 +101,7 @@
   <h2>删除服务器</h2>
   <form method="post" action="/admin/servers/{{$s.ID}}/delete" class="card">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <p class="muted">会同时删除它的 Windows 账号和相关授权。请输入服务器名称确认：</p>
+    <p class="muted">会同时删除它的 Windows 账号和相关授权，并断开正在进行的远程桌面会话。请输入服务器名称确认：</p>
     <input name="confirm" placeholder="{{$s.Name}}">
     <button class="danger">删除</button>
   </form>

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Iterations 是 PBKDF2 迭代次数（OWASP 建议 SHA-256 不低于 600000）。测试里会临时调低。
@@ -59,14 +60,15 @@ func Verify(pw, encoded string) bool {
 }
 
 // dummyHash 用于账号不存在时也做一次同样耗时的计算，避免通过响应时间判断账号是否存在。
-var dummyHash string
+// 登录请求是并发的，只生成一次。
+var dummyHash = sync.OnceValue(func() string {
+	h, _ := Hash("yunway-dummy-password")
+	return h
+})
 
 // VerifyDummy 做一次与真实校验耗时相同的计算，结果总是 false。
 func VerifyDummy(pw string) bool {
-	if dummyHash == "" {
-		dummyHash, _ = Hash("yunway-dummy-password")
-	}
-	Verify(pw, dummyHash)
+	Verify(pw, dummyHash())
 	return false
 }
 

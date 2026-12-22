@@ -535,7 +535,7 @@ func cmdServer(args []string) error {
 			return err
 		}
 		c.Record(core.AuditEntry{Action: "server.delete", OK: true, ServerID: s.ID, ServerName: s.Name, Operator: "cli"})
-		fmt.Printf("已删除服务器 %s 及其账号和授权。\n", s.Name)
+		fmt.Printf("已删除服务器 %s 及其账号和授权（正在进行的远程桌面会话可在控制台强制断开）。\n", s.Name)
 	default:
 		return fmt.Errorf("未知的子命令 server %s", sub)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -437,8 +438,38 @@ func TestLoginLockout(t *testing.T) {
 	}
 }
 
+// 同一出口 IP 的几个人各输错一次，不影响其他人登录；IP 有自己的上限。
+func TestLoginLockoutSharedIP(t *testing.T) {
+	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Security.LoginMaxFailuresPerIP = 8 })
+	const password, ip = "Local-Test-Password-321", "192.0.2.1"
+	if _, _, err := c.CreateUser("alice", "", password, false); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(n int, prefix string) {
+		t.Helper()
+		for i := range n {
+			if _, err := c.Login(fmt.Sprint(prefix, i), "wrong", "", ip, false, "client"); !errors.Is(err, core.ErrInvalidLogin) {
+				t.Fatalf("%s%d: %v", prefix, i, err)
+			}
+		}
+	}
+	fail(7, "a")
+	if _, err := c.Login("alice", password, "", ip, false, "client"); err != nil {
+		t.Fatalf("未到 IP 上限时应能登录: %v", err)
+	}
+	fail(8, "b") // 登录成功后 IP 重新计数
+	if _, err := c.Login("alice", password, "", ip, false, "client"); !errors.Is(err, core.ErrLocked) {
+		t.Fatalf("达到 IP 上限应锁定: %v", err)
+	}
+	if _, err := c.Login("alice", password, "", "192.0.2.2", false, "client"); err != nil {
+		t.Fatalf("其他 IP 不受影响: %v", err)
+	}
+}
+
 func TestLoginLimitsAcrossGateRestart(t *testing.T) {
-	c := testutil.NewCore(t, func(cfg *config.Config) { cfg.Security.LoginMaxFailures = 2 })
+	c := testutil.NewCore(t, func(cfg *config.Config) {
+		cfg.Security.LoginMaxFailures, cfg.Security.LoginMaxFailuresPerIP = 2, 2
+	})
 	const password = "Local-Test-Password-321"
 	if _, _, err := c.CreateUser("alice", "", password, false); err != nil {
 		t.Fatal(err)

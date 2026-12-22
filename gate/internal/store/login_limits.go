@@ -15,7 +15,8 @@ import (
 // Its lock is separate from the business state lock used when issuing a session.
 type LoginLimits struct {
 	path    string
-	max     int
+	max     int // 同一账号
+	maxIP   int // 同一来源 IP，办公室里多人共用出口 IP，要比账号宽松
 	lockout time.Duration
 }
 
@@ -25,14 +26,17 @@ type loginFailure struct {
 	Locked bool      `json:"locked,omitempty"`
 }
 
-func NewLoginLimits(dir string, max int, lockout time.Duration) *LoginLimits {
+func NewLoginLimits(dir string, max, maxIP int, lockout time.Duration) *LoginLimits {
 	if max <= 0 {
 		max = 5
+	}
+	if maxIP <= 0 {
+		maxIP = 30
 	}
 	if lockout <= 0 {
 		lockout = 15 * time.Minute
 	}
-	return &LoginLimits{filepath.Join(dir, "login-limits.json"), max, lockout}
+	return &LoginLimits{filepath.Join(dir, "login-limits.json"), max, maxIP, lockout}
 }
 
 type loginFailures map[string]loginFailure
@@ -122,9 +126,10 @@ func (l *LoginLimits) Finish(clock func() time.Time, username, ip string, accept
 			}
 		}
 		if accept == nil {
-			for _, k := range keys {
+			for i, limit := range [2]int{l.max, l.maxIP} {
+				k := keys[i]
 				count := entries[k].Count + 1
-				entries[k] = loginFailure{Count: count, Until: now.Add(l.lockout), Locked: count >= l.max}
+				entries[k] = loginFailure{Count: count, Until: now.Add(l.lockout), Locked: count >= limit}
 			}
 		}
 		return writeJSON(l.path, entries)
