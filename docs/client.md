@@ -14,7 +14,8 @@ Windows 客户端，C# WinForms（.NET Framework 4.8），远程桌面部分使�
 需要 Windows，以及 Visual Studio 2022（勾选".NET 桌面开发"）或 Build Tools 2022（勾选".NET 桌面生成工具"，并包含 .NET Framework 4.8 目标包和 SDK）。远程桌面控件的引用需要完整版 MSBuild 和 SDK 里的 `AxImp.exe`，`dotnet build` 不支持。
 
 - 用 Visual Studio 打开 `client/Yunway.Client.sln`，按 F5 运行。Debug 默认连接本机调试网关 `http://127.0.0.1:18443`。
-- 打包发布：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1 -GateUrl https://gate.example.com`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号-源码标识-压缩包摘要.zip`。
+- 内部签名发布见[客户端签名指南](client-signing.md)。以下为未签名开发构建。
+- 打包：在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File client\build.ps1 -GateUrl https://gate.example.com`，会自动找到 Visual Studio 或 Build Tools 里的 MSBuild，生成 `client\dist\Yunway-版本号-源码标识-压缩包摘要.zip`。
 
 将示例地址换成部署的 Gate 地址，可包含端口。发布时网关会编译进 EXE。直接编译 Release 时，用 MSBuild 参数 `/p:YunwayGateUrl=https://gate.example.com` 指定地址。从 mstscax.dll 生成互操作程序集时 MSBuild 会对 `get_UIParentWindowHandle` 报几十条 MSB3305，属正常情况，项目里已用 `ResolveComReferenceSilent` 关掉。
 

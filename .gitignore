@@ -11,6 +11,8 @@
 
 # 本地测试数据（不要提交主密钥和状态文件）
 *.key
+*.p12
+*.pfx
 state.json
 state.json.*
 
