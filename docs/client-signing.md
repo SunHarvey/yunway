@@ -36,6 +36,32 @@ $env:JSIGN_JAR = 'C:\Tools\jsign-7.7.jar'
 
 脚本只签暂存目录中的 Yunway.exe，随后写入 build-info.json，压缩并签署整个 ZIP（含 DLL 和配置）。验签通过后才发布到 client\dist。遇到失败应停止发布，不要改用未签名模式重试。
 
+## 可选：同机自动签名（Windows PowerShell 5.1）
+
+`client/sign-local.ps1` 是手动流程的替代入口，不是额外的初始化步骤。只在受控构建机的专用签名身份下运行，使用独立的短生命周期进程。预先核验工具、源码与脚本；保持 Defender 实时防护开启。不要对外来分支、未审核构建任务或共享可写目录开放签名。构建子进程可继承 Cosign 密码，禁止转储环境、开启详细诊断日志或并行执行无关任务。
+
+在仓库根目录执行。以下变量由操作者从仓库外提供：`$keys` 是受限本地父目录下的绝对路径，`$jar` 是核验过的 Jsign 文件路径。不要使用联接或链接路径。
+
+**首次且仅首次**，目标目录必须不存在。已有密钥（包括手动生成的密钥）不要重复初始化：
+
+```powershell
+.\client\sign-local.ps1 -Initialize -SigningDirectory $keys
+```
+
+脚本只授权执行身份，生成与手动流程规格相同的两套密钥，独立随机密码以当前用户 DPAPI 保护。将输出的公钥 SHA-256 另存到可信发布记录。若初始化中断，保留现场核实，脚本不会覆盖现有目录。已有同格式密钥及 `p12.dpapi`、`cosign.dpapi` 可直接使用；手动密钥继续走原流程。
+
+**后续构建**：沿用同机、同一身份和原目录。从可信渠道取得已审核的完整提交号 `$commit`、正式 HTTPS 地址 `$gateUrl` 和已登记的公钥摘要 `$pin`，不要临时从待验证目录提取摘要来充当信任依据。
+
+```powershell
+$env:JSIGN_JAR = $jar
+.\client\sign-local.ps1 -SigningDirectory $keys -GateUrl $gateUrl `
+    -SourceCommit $commit -PublicKeySha256 $pin
+```
+
+必须使用全新检出，包括被忽略的旧产物也会被拒绝。脚本调用原 `build.ps1` 的签名模式；任一步失败即停，不回退。成功后仍须按下节独立验包，检查 EXE 签名及证书身份，扫描并做隔离验收。DPAPI 文件不是跨机备份，迁移或重装前须完成独立加密备份和恢复演练；不要将密钥、密码、凭据文件放入仓库或发布包。
+
+回归测试：设置好工具环境，在受控的临时目录 `$testParent` 和专用全新检出 `$testSource` 上运行 `client\check\windows\sign-local-test.ps1 -SourceRoot $testSource -TestParent $testParent`。测试生成并清理一次性密钥，不读取正式签名目录。测试检出中留下的本机测试包严禁分发。
+
 ## 分发前验包
 
 将路径替换为实际 ZIP 和预先核对过的公钥。无需私钥或安装证书。

@@ -13,6 +13,8 @@
 *.key
 *.p12
 *.pfx
+*.dpapi
+cosign.pub
 state.json
 state.json.*
 
