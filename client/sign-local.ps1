@@ -3,16 +3,19 @@
 param(
     [Parameter(Mandatory,ParameterSetName='Init')][switch]$Initialize,
     [Parameter(Mandatory)][string]$SigningDirectory,
-    [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$SourceRoot,
     [Parameter(Mandatory,ParameterSetName='Build')][Uri]$GateUrl,
     [Parameter(Mandatory,ParameterSetName='Build')][ValidatePattern('^[a-fA-F0-9]{40}$')][string]$SourceCommit,
     [Parameter(Mandatory,ParameterSetName='Build')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$PublicKeySha256
 )
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 用 -File 启动时，参数默认值里的 $PSScriptRoot 是空的，所以在这里取默认路径。
+if (!$SourceRoot) { $SourceRoot = Split-Path -Parent $PSScriptRoot }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$source = (Get-Item -LiteralPath $SourceRoot).FullName
+$source = (Get-Item -LiteralPath $SourceRoot).FullName.TrimEnd('\')
 $top = & git.exe -C $source rev-parse --show-toplevel
-if ($LASTEXITCODE -or (Get-Item -LiteralPath $top).FullName -ne $source) { throw 'SourceRoot 必须是仓库根目录' }
+if ($LASTEXITCODE) { throw 'Git 无法读取源码目录：请确认它是 Git 检出，并且属于当前签名身份' }
+if ((Get-Item -LiteralPath $top).FullName -ne $source) { throw 'SourceRoot 必须是仓库根目录' }
 $keys = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SigningDirectory).TrimEnd('\')
 if (!$keys -or $keys.StartsWith('\\') -or ($keys + '\').StartsWith(($source + '\'), [StringComparison]::OrdinalIgnoreCase)) {
     throw '密钥目录必须在本地仓库外'
@@ -25,7 +28,8 @@ foreach ($path in $source, $keys) {
     }
 }
 if ($env:COSIGN_PASSWORD -or $env:YUNWAY_JSIGN_STOREPASS) { throw '请使用无预设签名密码的进程' }
-$cosign = (Get-Command cosign.exe -CommandType Application).Source
+# PATH 里可能有多个同名程序（例如装了几个 JDK），取排在最前面的一个。
+$cosign = (Get-Command cosign.exe -CommandType Application | Select-Object -First 1).Source
 
 function New-PasswordFile($name) {
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -48,7 +52,7 @@ function Read-PasswordFile($name) {
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'Init') {
-    $keytool = (Get-Command keytool.exe -CommandType Application).Source
+    $keytool = (Get-Command keytool.exe -CommandType Application | Select-Object -First 1).Source
     if (Test-Path -LiteralPath $keys) { throw '目录已存在，禁止重复初始化' }
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
